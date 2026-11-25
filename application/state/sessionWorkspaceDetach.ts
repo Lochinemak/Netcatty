@@ -1,6 +1,10 @@
 import type { TerminalSession, Workspace } from "../../domain/models";
 import type { AIChatRecencyEntry } from "../../domain/aiSessionRecency";
 import { resolveMostRecentlyActiveMemberTerminalId } from "../../domain/aiSessionRecency";
+import {
+  buildOrderedTerminalTabIds,
+  resolveNextActiveTabAfterTerminalClose,
+} from "../../domain/tabCloseFocus";
 import { collectSessionIds, createEmptyWorkspaceRoot, pruneWorkspaceNode } from "../../domain/workspace";
 
 export type DetachSessionFromWorkspaceStateResult = {
@@ -128,7 +132,6 @@ export function isPreferredTabAvailableAfterClose(
 } {
   const { preferredTabId, closedSessionId, layoutResult, remainingSessions } = input;
   if (!preferredTabId || preferredTabId === closedSessionId) return false;
-  if (preferredTabId === "vault" || preferredTabId === "sftp") return true;
   if (layoutResult.workspaces.some((workspace) => workspace.id === preferredTabId)) return true;
   return remainingSessions.some((session) => (
     session.id === preferredTabId
@@ -171,6 +174,8 @@ export function resolveActiveTabAfterCloseSession({
   remainingSessions,
   preferredTabId,
   orderedTabIdsBeforeClose,
+  tabOrder,
+  otherWorkTabIds = [],
 }: {
   currentActiveTabId: string | null;
   closedSessionId: string;
@@ -178,36 +183,65 @@ export function resolveActiveTabAfterCloseSession({
   layoutResult: CloseSessionWorkspaceLayoutResult;
   remainingSessions: readonly TerminalSession[];
   preferredTabId?: string | null;
-  /** Tab-strip order before the close. When given, the neighbour wins over `preferredTabId`. */
   orderedTabIdsBeforeClose?: readonly string[];
+  tabOrder?: readonly string[];
+  otherWorkTabIds?: readonly string[];
 }): string | null {
-  const adjacentFallback = orderedTabIdsBeforeClose
-    ? resolveAdjacentTabAfterClose(orderedTabIdsBeforeClose, closedSessionId)
-    : undefined;
-  const fallbackWorkspace = layoutResult.workspaces[layoutResult.workspaces.length - 1];
-  const fallbackSolo = remainingSessions.filter((session) => !session.workspaceId && !session.hiddenFromTabs).slice(-1)[0];
-  const preferredInput = {
-    preferredTabId,
-    closedSessionId,
-    layoutResult,
-    remainingSessions,
-  };
-  const preferredFallback = isPreferredTabAvailableAfterClose(preferredInput)
-    ? preferredInput.preferredTabId
-    : undefined;
-  const fallback = adjacentFallback
-    ?? preferredFallback
-    ?? fallbackWorkspace?.id
-    ?? fallbackSolo?.id
-    ?? "vault";
+  const baseSurvivingTabIds = buildOrderedTerminalTabIds({
+    sessions: remainingSessions,
+    workspaces: layoutResult.workspaces,
+    tabOrder,
+  });
+  const survivingTabIds = otherWorkTabIds.length > 0
+    ? orderWorkTabIds(tabOrder ?? [], [...baseSurvivingTabIds, ...otherWorkTabIds])
+    : baseSurvivingTabIds;
 
   // Workspaces survive member loss (#4098 phase 2), so only a closed session
   // tab that was active needs a replacement.
-  if (currentActiveTabId === closedSessionId) {
-    return fallback;
-  }
+  return resolveNextActiveTabAfterTerminalClose({
+    currentActiveTabId,
+    closedTabId: closedSessionId,
+    orderedTabIdsBeforeClose,
+    survivingTabIds,
+    preferredTabId,
+  });
+}
 
-  return null;
+export function resolveActiveTabAfterCloseWorkspace({
+  currentActiveTabId,
+  closedWorkspaceId,
+  previousWorkspaces,
+  remainingWorkspaces,
+  remainingSessions,
+  tabOrder,
+  preferredTabId,
+}: {
+  currentActiveTabId: string | null;
+  closedWorkspaceId: string;
+  previousWorkspaces: readonly Workspace[];
+  remainingWorkspaces: readonly Workspace[];
+  remainingSessions: readonly TerminalSession[];
+  tabOrder?: readonly string[];
+  preferredTabId?: string | null;
+}): string | null {
+  const orderedTabIdsBeforeClose = buildOrderedTerminalTabIds({
+    sessions: remainingSessions,
+    workspaces: previousWorkspaces,
+    tabOrder,
+  });
+  const survivingTabIds = buildOrderedTerminalTabIds({
+    sessions: remainingSessions,
+    workspaces: remainingWorkspaces,
+    tabOrder,
+  });
+
+  return resolveNextActiveTabAfterTerminalClose({
+    currentActiveTabId,
+    closedTabId: closedWorkspaceId,
+    orderedTabIdsBeforeClose,
+    survivingTabIds,
+    preferredTabId,
+  });
 }
 
 export function closeSessionsState({
@@ -241,13 +275,14 @@ export function closeSessionsState({
     if (!targetSession) continue;
 
     const workspaceId = targetSession.workspaceId;
-    const orderedTabIdsBeforeClose = orderWorkTabIds(nextTabOrder, [
-      ...nextSessions
-        .filter((session) => !session.workspaceId && !session.hiddenFromTabs)
-        .map((session) => session.id),
-      ...nextWorkspaces.map((workspace) => workspace.id),
-      ...otherWorkTabIds,
-    ]);
+    const baseOrderedTabIdsBeforeClose = buildOrderedTerminalTabIds({
+      sessions: nextSessions,
+      workspaces: nextWorkspaces,
+      tabOrder: nextTabOrder,
+    });
+    const orderedTabIdsBeforeClose = otherWorkTabIds.length > 0
+      ? orderWorkTabIds(nextTabOrder, [...baseOrderedTabIdsBeforeClose, ...otherWorkTabIds])
+      : baseOrderedTabIdsBeforeClose;
     const layoutResult = closeSessionWorkspaceLayoutState(
       nextWorkspaces,
       workspaceId,
@@ -265,7 +300,10 @@ export function closeSessionsState({
       remainingSessions: nextSessions,
       preferredTabId,
       orderedTabIdsBeforeClose,
+      tabOrder: nextTabOrder,
+      otherWorkTabIds,
     });
+    nextTabOrder = nextTabOrder.filter((id) => id !== sessionId);
     if (activeTabAfterClose) {
       nextActiveTabId = activeTabAfterClose;
       resolvedActiveTabId = activeTabAfterClose;
