@@ -32,6 +32,7 @@ const {
 } = await import("../application/state/terminalDragData.ts");
 const {
   activateLogViewTab,
+  createTopTabCopyDoubleClickHandler,
   createTopTabSessionDoubleClickHandler,
   formatSessionTopTabLabel,
   formatSessionTopTabTooltip,
@@ -411,6 +412,20 @@ test("main window controls keep mouse presses from taking focus", () => {
   assert.match(windowControlsSource, /onClick=\{handleMinimize\}/);
   assert.match(windowControlsSource, /onClick=\{handleMaximize\}/);
   assert.match(windowControlsSource, /onClick=\{handleClose\}/);
+});
+
+test("workspace double-click honors Do nothing and retains copying for enabled modes", () => {
+  for (const behavior of ["disabled", "copy", "duplicate"] as const) {
+    const copiedWorkspaces: string[] = [];
+    const handler = createTopTabCopyDoubleClickHandler(
+      (id) => copiedWorkspaces.push(id), "workspace-1", behavior,
+    );
+    handler({} as Parameters<typeof handler>[0]);
+    assert.deepEqual(copiedWorkspaces, behavior === "disabled" ? [] : ["workspace-1"]);
+  }
+
+  const topTabsSource = readFileSync(new URL("./TopTabs.tsx", import.meta.url), "utf8");
+  assert.match(topTabsSource, /<WorkspaceTopTab\b[^>]*tabDoubleClickBehavior=\{tabDoubleClickBehavior\}/);
 });
 
 test("session top tab label only shows the host label for ssh sessions", () => {
