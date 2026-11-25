@@ -809,3 +809,9 @@ test("bulk close context menu offers symmetric close-to-left option", () => {
     assert.match(source, /'tabs\.closeToLeft':/);
   }
 });
+
+test("TopTabs narrows active-tab subscription via useShowHostTreeToggle", () => {
+  const topTabsSource = readFileSync(new URL("./TopTabs.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(topTabsSource, /\buseActiveTabId\b/);
+  assert.match(topTabsSource, /const showHostTreeToggle = useShowHostTreeToggle\(/);
+});
