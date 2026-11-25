@@ -396,26 +396,58 @@ export const AsidePanel: React.FC<AsidePanelProps> = ({
         document.body.style.cursor = 'col-resize';
         document.body.style.userSelect = 'none';
 
-        const handlePointerMove = (moveEvent: PointerEvent) => {
-            setPanelWidthPx(clampAsideInlineWidth(startWidth + startX - moveEvent.clientX));
-        };
-        const handlePointerUp = (upEvent: PointerEvent) => {
-            const nextWidth = clampAsideInlineWidth(startWidth + startX - upEvent.clientX);
-            setPanelWidthPx(nextWidth);
-            if (persistWidthStorageKey) {
-                localStorageAdapter.writeNumber(persistWidthStorageKey, nextWidth);
+        let rafId: number | null = null;
+        let pendingWidth: number | null = null;
+
+        const cancelPendingFrame = () => {
+            if (rafId !== null) {
+                window.cancelAnimationFrame?.(rafId);
+                rafId = null;
             }
+            pendingWidth = null;
+        };
+
+        const handlePointerMove = (moveEvent: PointerEvent) => {
+            const nextWidth = moveEvent.clientX === startX
+                ? panelWidthPx
+                : clampAsideInlineWidth(startWidth + startX - moveEvent.clientX);
+            if (typeof window.requestAnimationFrame !== 'function') {
+                setPanelWidthPx(nextWidth);
+                return;
+            }
+            pendingWidth = nextWidth;
+            if (rafId !== null) return;
+            rafId = window.requestAnimationFrame(() => {
+                rafId = null;
+                if (pendingWidth !== null) {
+                    const committedWidth = pendingWidth;
+                    pendingWidth = null;
+                    setPanelWidthPx(committedWidth);
+                }
+            });
+        };
+        const cleanup = () => {
+            cancelPendingFrame();
             setIsResizing(false);
             document.body.style.cursor = previousCursor;
             document.body.style.userSelect = previousUserSelect;
             window.removeEventListener('pointermove', handlePointerMove);
             window.removeEventListener('pointerup', handlePointerUp);
-            window.removeEventListener('pointercancel', handlePointerUp);
+            window.removeEventListener('pointercancel', cleanup);
+        };
+        const handlePointerUp = (upEvent: PointerEvent) => {
+            cleanup();
+            if (upEvent.clientX === startX) return;
+            const nextWidth = clampAsideInlineWidth(startWidth + startX - upEvent.clientX);
+            setPanelWidthPx(nextWidth);
+            if (persistWidthStorageKey) {
+                localStorageAdapter.writeNumber(persistWidthStorageKey, nextWidth);
+            }
         };
 
         window.addEventListener('pointermove', handlePointerMove);
         window.addEventListener('pointerup', handlePointerUp);
-        window.addEventListener('pointercancel', handlePointerUp);
+        window.addEventListener('pointercancel', cleanup);
     }, [panelWidthPx, persistWidthStorageKey, resizable]);
 
     if (!open) return null;
