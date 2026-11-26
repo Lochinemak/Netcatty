@@ -6,6 +6,15 @@ import React, { useCallback, useMemo, useState } from "react";
 import { useI18n } from "../../../application/i18n/I18nProvider";
 import { useSftpFileAssociations } from "../../../application/state/useSftpFileAssociations";
 import { useSettingsState } from "../../../application/state/useSettingsState";
+import { useStoredString } from "../../../application/state/useStoredString";
+import {
+  STORAGE_KEY_SFTP_TREE_DOUBLE_CLICK_BEHAVIOR,
+} from "../../../infrastructure/config/storageKeys";
+import {
+  DEFAULT_SFTP_TREE_FOLDER_DOUBLE_CLICK_BEHAVIOR,
+  isSftpTreeFolderDoubleClickBehavior,
+  type SftpTreeFolderDoubleClickBehavior,
+} from "../../../domain/sftpTreeFolderDoubleClick";
 import type { FileOpenerType, SystemAppInfo } from "../../../lib/sftpFileUtils";
 import { netcattyBridge } from "../../../infrastructure/services/netcattyBridge";
 import { Button } from "../../ui/button";
@@ -35,6 +44,11 @@ const getOpenerLabel = (
 
 export default function SettingsFileAssociationsTab() {
   const { t } = useI18n();
+  const [sftpTreeFolderDoubleClick, setSftpTreeFolderDoubleClick] = useStoredString<SftpTreeFolderDoubleClickBehavior>(
+    STORAGE_KEY_SFTP_TREE_DOUBLE_CLICK_BEHAVIOR,
+    DEFAULT_SFTP_TREE_FOLDER_DOUBLE_CLICK_BEHAVIOR,
+    isSftpTreeFolderDoubleClickBehavior,
+  );
   const { getAllAssociations, removeAssociation, setOpenerForExtension, getDefaultOpener, setDefaultOpener, removeDefaultOpener } = useSftpFileAssociations();
   const {
     sftpDoubleClickBehavior, setSftpDoubleClickBehavior,
@@ -151,6 +165,24 @@ export default function SettingsFileAssociationsTab() {
             ]}
             onChange={(value) => setSftpDefaultViewMode(value as 'list' | 'tree')}
             className="w-48"
+          />
+        </SettingRow>
+      </SettingCard>
+
+      <SectionHeader title={t('settings.sftp.treeFolderDoubleClick')} />
+      <SettingCard>
+        <SettingRow
+          anchorId="sftp-tree-folder-double-click"
+          description={t('settings.sftp.treeFolderDoubleClick.desc')}
+        >
+          <Select
+            value={sftpTreeFolderDoubleClick}
+            options={[
+              { value: 'navigate', label: t('settings.sftp.treeFolderDoubleClick.navigate') },
+              { value: 'expand', label: t('settings.sftp.treeFolderDoubleClick.expand') },
+            ]}
+            onChange={(value) => setSftpTreeFolderDoubleClick(value as SftpTreeFolderDoubleClickBehavior)}
+            className="w-56"
           />
         </SettingRow>
       </SettingCard>
