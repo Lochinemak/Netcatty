@@ -27,6 +27,7 @@ import {
   collectSidePanelPanes,
   type SidePanelLayout,
 } from '../../domain/sidePanelLayout';
+import type { PaneMagnificationTarget } from '../../domain/paneMagnification';
 
 type StableRef = React.MutableRefObject<Record<string, any>>;
 
@@ -53,7 +54,14 @@ export function TerminalLayerTabBridge({ stableRef }: { stableRef: StableRef }) 
   const sftpAuthHostBySessionId = s.sftpAuthHostBySessionId as Map<string, Host>;
   const sidePanelOpenTabs = s.sidePanelOpenTabs as Map<string, SidePanelTab>;
   const sidePanelLayouts = s.sidePanelLayouts as Map<string, SidePanelLayout>;
+  const magnifiedPanesByTab = s.magnifiedPanesByTab as ReadonlyMap<string, PaneMagnificationTarget>;
   const showHostTreeSidebar = s.showHostTreeSidebar as boolean | undefined;
+
+  const activeMagnifiedPane = useMemo(() => {
+    if (!activeTabId) return null;
+    const target = magnifiedPanesByTab.get(activeTabId);
+    return target ? { tabId: activeTabId, target } : null;
+  }, [activeTabId, magnifiedPanesByTab]);
 
   const activeWorkspace = useMemo(
     () => (activeTabId ? workspaceById.get(activeTabId) : undefined),
@@ -111,7 +119,7 @@ export function TerminalLayerTabBridge({ stableRef }: { stableRef: StableRef }) 
     activeSession,
     activeWorkspace,
     isFocusMode,
-    hasMagnifiedPane: !!activeWorkspace && activeWorkspace.id === s.magnifiedPane?.tabId,
+    hasMagnifiedPane: !!activeWorkspace && activeWorkspace.id === activeMagnifiedPane?.tabId,
     shouldKeepHiddenWorkspaceLaidOut,
     onAddSessionToWorkspace: s.onAddSessionToWorkspace,
     onCreateWorkspaceFromSessions: s.onCreateWorkspaceFromSessions,
@@ -568,7 +576,7 @@ export function TerminalLayerTabBridge({ stableRef }: { stableRef: StableRef }) 
     keys: s.keys,
     knownHosts: s.knownHosts,
     MessageSquare: s.MessageSquare,
-    magnifiedPane: s.magnifiedPane,
+    magnifiedPane: activeMagnifiedPane,
     mountedAiTabIds: s.mountedAiTabIds,
     mountedSftpTabIds: s.mountedSftpTabIds,
     notesMountedTabIds: s.notesMountedTabIds,
@@ -718,7 +726,7 @@ export function TerminalLayerTabBridge({ stableRef }: { stableRef: StableRef }) 
     isFocusMode,
     isSidePanelOpenForCurrentTab,
     isTerminalLayerVisible,
-    s.magnifiedPane,
+    activeMagnifiedPane,
     resizing,
     resolveAIExecutorContext,
     sessionHostsMap,
