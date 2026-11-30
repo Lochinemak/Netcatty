@@ -28,7 +28,9 @@ ironrdp-tokio = "0.12"
 ironrdp-dvc = "0.10"
 ironrdp-displaycontrol = "0.10"
 # Graphics Pipeline (MS-RDPEGFX), also on DRDYNVC; `ironrdp-session` composites it.
-ironrdp-egfx = "0.5"
+# `openh264-bundled` compiles the OpenH264 decoder (BSD-2-Clause) into the
+# application for AVC420 / AVC444; no system library or download is needed.
+ironrdp-egfx = { version = "0.5", features = ["openh264-bundled"] }
 # The TLS backend must enable exactly one rustls crypto provider. `reqwest`
 # (cloud sync) already pulls in `aws-lc-rs`; enabling `ring` here as well made
 # `rustls::ClientConfig::builder()` panic in the full application build.
@@ -38,3 +40,5 @@ rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", 
 [dev-dependencies]
 # `start_paused` tests: the handshake timeout fires without a real wait.
 tokio = { workspace = true, features = ["test-util"] }
+# The Graphics Pipeline loopback test encodes the server's messages itself.
+ironrdp-core = "0.3"

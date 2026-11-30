@@ -1,10 +1,10 @@
 //! RDP sessions on top of IronRDP.
 //!
 //! Scope: TLS + NLA (CredSSP with NTLM) logon with a user name and password,
-//! graphics through the Graphics Pipeline (MS-RDPEGFX, without H.264) or,
+//! graphics through the Graphics Pipeline (MS-RDPEGFX, with H.264) or,
 //! when the server does not offer it, legacy bitmap updates, both decoded into
 //! an RGBA framebuffer; keyboard and mouse input; dynamic resize through the
-//! Display Control virtual channel (MS-RDPEDISP). Not implemented: H.264,
+//! Display Control virtual channel (MS-RDPEDISP). Not implemented:
 //! Kerberos, clipboard, audio and drive redirection.
 
 use crate::net::{connect_tcp, with_handshake_timeout};
@@ -19,9 +19,10 @@ use ironrdp_displaycontrol::client::DisplayControlClient;
 use ironrdp_displaycontrol::pdu::MonitorLayoutEntry;
 use ironrdp_dvc::DrdynvcClient;
 use ironrdp_egfx::client::{GraphicsPipelineClient, GraphicsPipelineHandler};
+use ironrdp_egfx::decode::{H264Decoder, OpenH264Decoder};
 use ironrdp_egfx::pdu::{
     CapabilitiesV103Flags, CapabilitiesV104Flags, CapabilitiesV107Flags, CapabilitiesV10Flags,
-    CapabilitiesV8Flags, CapabilitySet,
+    CapabilitiesV81Flags, CapabilitiesV8Flags, CapabilitySet,
 };
 use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations};
@@ -183,13 +184,16 @@ async fn connect(options: &ConnectOptions) -> CoreResult<(ConnectionResult, TlsF
     // without either simply never opens it: the desktop then keeps its
     // connect-time size (scaled by the renderer), or arrives as legacy
     // bitmap updates.
+    let h264 = h264_decoder();
     let mut connector = ClientConnector::new(build_config(options), client_addr)
         .with_static_channel(
             DrdynvcClient::new()
                 .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())))
                 .with_dynamic_channel(GraphicsPipelineClient::new(
-                    Box::new(GraphicsPipeline),
-                    None,
+                    Box::new(GraphicsPipeline {
+                        h264: h264.is_some(),
+                    }),
+                    h264,
                 )),
         );
 
@@ -396,49 +400,98 @@ async fn session(
     }
 }
 
-/// Graphics Pipeline handler. `ActiveStage` composites everything the
-/// pipeline decodes into the session image, so all this has to do is choose
-/// the capabilities.
-struct GraphicsPipeline;
-
-impl GraphicsPipelineHandler for GraphicsPipeline {
-    fn capabilities(&self) -> Vec<CapabilitySet> {
-        gfx_capabilities()
+/// The H.264 decoder of the Graphics Pipeline: OpenH264, compiled into the
+/// application. `None` when it cannot start; the pipeline then runs without
+/// H.264 instead of failing the connection.
+fn h264_decoder() -> Option<Box<dyn H264Decoder>> {
+    match OpenH264Decoder::new() {
+        Ok(decoder) => Some(Box::new(decoder)),
+        Err(err) => {
+            tracing::warn!(%err, "no H.264 decoder; RDP graphics fall back to the other codecs");
+            None
+        }
     }
 }
 
-/// Every Graphics Pipeline version up to 10.7, with H.264 turned off: there
-/// is no H.264 decoder yet. Left to its defaults, IronRDP would drop every
-/// version that implies H.264 and fall back to 8.0 alone; with
-/// `AVC_DISABLED` the server can still pick a 10.x version and its codecs
-/// (Planar, ClearCodec, RemoteFX Progressive).
-fn gfx_capabilities() -> Vec<CapabilitySet> {
-    vec![
+/// Graphics Pipeline handler. `ActiveStage` composites everything the
+/// pipeline decodes into the session image, so all this has to do is choose
+/// the capabilities.
+struct GraphicsPipeline {
+    /// Whether an H.264 decoder was handed to the pipeline.
+    h264: bool,
+}
+
+impl GraphicsPipelineHandler for GraphicsPipeline {
+    fn capabilities(&self) -> Vec<CapabilitySet> {
+        gfx_capabilities(self.h264)
+    }
+
+    fn on_capabilities_confirmed(&mut self, caps: &CapabilitySet) {
+        tracing::info!(?caps, "RDP graphics pipeline negotiated");
+    }
+}
+
+/// Every Graphics Pipeline version up to 10.7.
+///
+/// With an H.264 decoder the server may use AVC420 and AVC444, which cost it
+/// far less than the other codecs for anything that moves. Without one,
+/// every version is still offered, with H.264 turned off: left to its
+/// defaults IronRDP would drop each version that implies H.264 and fall back
+/// to 8.0 alone, whereas `AVC_DISABLED` lets the server pick a 10.x version
+/// and its other codecs (Planar, ClearCodec, RemoteFX Progressive).
+fn gfx_capabilities(h264: bool) -> Vec<CapabilitySet> {
+    let v107 = if h264 {
+        CapabilitiesV107Flags::empty()
+    } else {
+        CapabilitiesV107Flags::AVC_DISABLED
+    };
+    let v104 = if h264 {
+        CapabilitiesV104Flags::empty()
+    } else {
+        CapabilitiesV104Flags::AVC_DISABLED
+    };
+    let v103 = if h264 {
+        CapabilitiesV103Flags::empty()
+    } else {
+        CapabilitiesV103Flags::AVC_DISABLED
+    };
+    let v10 = if h264 {
+        CapabilitiesV10Flags::empty()
+    } else {
+        CapabilitiesV10Flags::AVC_DISABLED
+    };
+
+    let mut caps = vec![
         CapabilitySet::V10_7 {
-            flags: CapabilitiesV107Flags::AVC_DISABLED | CapabilitiesV107Flags::SMALL_CACHE,
+            flags: v107 | CapabilitiesV107Flags::SMALL_CACHE,
         },
         CapabilitySet::V10_6 {
-            flags: CapabilitiesV104Flags::AVC_DISABLED | CapabilitiesV104Flags::SMALL_CACHE,
+            flags: v104 | CapabilitiesV104Flags::SMALL_CACHE,
         },
         CapabilitySet::V10_5 {
-            flags: CapabilitiesV104Flags::AVC_DISABLED | CapabilitiesV104Flags::SMALL_CACHE,
+            flags: v104 | CapabilitiesV104Flags::SMALL_CACHE,
         },
         CapabilitySet::V10_4 {
-            flags: CapabilitiesV104Flags::AVC_DISABLED | CapabilitiesV104Flags::SMALL_CACHE,
+            flags: v104 | CapabilitiesV104Flags::SMALL_CACHE,
         },
-        CapabilitySet::V10_3 {
-            flags: CapabilitiesV103Flags::AVC_DISABLED,
-        },
+        CapabilitySet::V10_3 { flags: v103 },
         CapabilitySet::V10_2 {
-            flags: CapabilitiesV10Flags::AVC_DISABLED | CapabilitiesV10Flags::SMALL_CACHE,
+            flags: v10 | CapabilitiesV10Flags::SMALL_CACHE,
         },
         CapabilitySet::V10 {
-            flags: CapabilitiesV10Flags::AVC_DISABLED | CapabilitiesV10Flags::SMALL_CACHE,
+            flags: v10 | CapabilitiesV10Flags::SMALL_CACHE,
         },
-        CapabilitySet::V8 {
-            flags: CapabilitiesV8Flags::SMALL_CACHE,
-        },
-    ]
+    ];
+    if h264 {
+        // 8.1 exists for AVC420 alone.
+        caps.push(CapabilitySet::V8_1 {
+            flags: CapabilitiesV81Flags::AVC420_ENABLED | CapabilitiesV81Flags::SMALL_CACHE,
+        });
+    }
+    caps.push(CapabilitySet::V8 {
+        flags: CapabilitiesV8Flags::SMALL_CACHE,
+    });
+    caps
 }
 
 /// Most regions one step sends as separate frames. Each frame is one message
@@ -1004,7 +1057,7 @@ mod tests {
     }
 
     #[test]
-    fn the_graphics_pipeline_is_offered_without_h264() {
+    fn the_graphics_pipeline_is_offered() {
         let config = build_config(&ConnectOptions {
             protocol: crate::RemoteProtocol::Rdp,
             host: "example.test".into(),
@@ -1016,32 +1069,208 @@ mod tests {
             height: 800,
         });
         assert!(config.support_dyn_vc_gfx_protocol);
+    }
 
-        let caps = gfx_capabilities();
-        assert!(matches!(caps.first(), Some(CapabilitySet::V10_7 { .. })));
-        assert!(matches!(caps.last(), Some(CapabilitySet::V8 { .. })));
-        for cap in &caps {
-            let avc_disabled = match cap {
-                CapabilitySet::V10_7 { flags } => {
-                    flags.contains(CapabilitiesV107Flags::AVC_DISABLED)
-                }
-                CapabilitySet::V10_4 { flags }
-                | CapabilitySet::V10_5 { flags }
-                | CapabilitySet::V10_6 { flags } => {
-                    flags.contains(CapabilitiesV104Flags::AVC_DISABLED)
-                }
-                CapabilitySet::V10_3 { flags } => {
-                    flags.contains(CapabilitiesV103Flags::AVC_DISABLED)
-                }
-                CapabilitySet::V10 { flags } | CapabilitySet::V10_2 { flags } => {
-                    flags.contains(CapabilitiesV10Flags::AVC_DISABLED)
-                }
-                // 8.0 has no H.264 at all.
-                CapabilitySet::V8 { .. } => true,
-                other => panic!("unexpected capability set {other:?}"),
-            };
-            assert!(avc_disabled, "{cap:?} would let the server send H.264");
+    /// Whether a capability set lets the server send H.264.
+    fn allows_h264(cap: &CapabilitySet) -> bool {
+        match cap {
+            CapabilitySet::V10_7 { flags } => !flags.contains(CapabilitiesV107Flags::AVC_DISABLED),
+            CapabilitySet::V10_4 { flags }
+            | CapabilitySet::V10_5 { flags }
+            | CapabilitySet::V10_6 { flags } => {
+                !flags.contains(CapabilitiesV104Flags::AVC_DISABLED)
+            }
+            CapabilitySet::V10_3 { flags } => !flags.contains(CapabilitiesV103Flags::AVC_DISABLED),
+            CapabilitySet::V10 { flags } | CapabilitySet::V10_2 { flags } => {
+                !flags.contains(CapabilitiesV10Flags::AVC_DISABLED)
+            }
+            CapabilitySet::V8_1 { flags } => flags.contains(CapabilitiesV81Flags::AVC420_ENABLED),
+            // 8.0 has no H.264 at all.
+            CapabilitySet::V8 { .. } => false,
+            other => panic!("unexpected capability set {other:?}"),
         }
+    }
+
+    #[test]
+    fn capabilities_follow_the_h264_decoder() {
+        let with = gfx_capabilities(true);
+        assert!(matches!(with.first(), Some(CapabilitySet::V10_7 { .. })));
+        assert!(matches!(with.last(), Some(CapabilitySet::V8 { .. })));
+        assert!(with
+            .iter()
+            .any(|cap| matches!(cap, CapabilitySet::V8_1 { .. })));
+        for cap in &with[..with.len() - 1] {
+            assert!(allows_h264(cap), "{cap:?} should allow H.264");
+        }
+
+        // No decoder: every version is still offered, none with H.264.
+        let without = gfx_capabilities(false);
+        assert!(matches!(without.first(), Some(CapabilitySet::V10_7 { .. })));
+        assert!(matches!(without.last(), Some(CapabilitySet::V8 { .. })));
+        for cap in &without {
+            assert!(!allows_h264(cap), "{cap:?} would let the server send H.264");
+        }
+    }
+
+    #[test]
+    fn the_bundled_h264_decoder_decodes_a_real_stream() {
+        use ironrdp_egfx::encode::{EncodeFrame, H264Encoder as _, OpenH264Encoder};
+
+        // A 64×64 two-colour frame through the OpenH264 encoder: the decoder
+        // gets a genuine Annex B stream.
+        const SIZE: u32 = 64;
+        let rgba = two_colour_frame(SIZE);
+        let stream = OpenH264Encoder::new()
+            .expect("encoder")
+            .encode(EncodeFrame {
+                data: &rgba,
+                width: SIZE,
+                height: SIZE,
+            })
+            .expect("encode");
+        assert!(!stream.is_empty());
+
+        let mut decoder = h264_decoder().expect("the bundled OpenH264 decoder starts");
+        assert!(decoder.supports_yuv420(), "AVC444 needs the YUV planes");
+        let frame = decoder.decode(&stream).expect("decode");
+        assert_eq!((frame.width(), frame.height()), (SIZE, SIZE));
+
+        let pixel = |x: u32, y: u32| {
+            let at = ((y * SIZE + x) * 4) as usize;
+            &frame.data()[at..at + 3]
+        };
+        // Lossy codec and a different YUV matrix on each side: check the
+        // dominant channel, not exact values.
+        let (left, right) = (pixel(8, 32), pixel(56, 32));
+        assert!(
+            left[0] > 150 && left[2] < 100,
+            "left should be red: {left:?}"
+        );
+        assert!(
+            right[2] > 150 && right[0] < 100,
+            "right should be blue: {right:?}"
+        );
+    }
+
+    /// Left half red, right half blue.
+    fn two_colour_frame(size: u32) -> Vec<u8> {
+        let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+        for _ in 0..size {
+            for x in 0..size {
+                rgba.extend_from_slice(if x < size / 2 {
+                    &[220, 20, 20, 255]
+                } else {
+                    &[20, 20, 220, 255]
+                });
+            }
+        }
+        rgba
+    }
+
+    #[test]
+    fn an_h264_frame_from_a_graphics_pipeline_server_reaches_the_image() {
+        use ironrdp_dvc::{DvcMessage, DvcProcessor as _};
+        use ironrdp_egfx::encode::{EncodeFrame, H264Encoder as _, OpenH264Encoder};
+        use ironrdp_egfx::pdu::{Avc420Region, CapabilitiesAdvertisePdu};
+        use ironrdp_egfx::server::{
+            GraphicsPipelineHandler as ServerHandler, GraphicsPipelineServer,
+        };
+
+        struct Server;
+        impl ServerHandler for Server {
+            fn capabilities_advertise(&mut self, _pdu: &CapabilitiesAdvertisePdu) {}
+            fn on_ready(&mut self, _negotiated: &CapabilitySet) {}
+        }
+
+        const CHANNEL: u32 = 1;
+        const SIZE: u16 = 64;
+        let payloads = |messages: Vec<DvcMessage>| -> Vec<Vec<u8>> {
+            messages
+                .iter()
+                .map(|message| ironrdp_core::encode_vec(message.as_ref()).expect("encode"))
+                .collect()
+        };
+
+        // The session's own pipeline, exactly as `connect` builds it, against
+        // IronRDP's Graphics Pipeline server.
+        let mut client =
+            GraphicsPipelineClient::new(Box::new(GraphicsPipeline { h264: true }), h264_decoder());
+        let mut server = GraphicsPipelineServer::new(Box::new(Server));
+        server.set_output_dimensions(SIZE, SIZE);
+        server.start(CHANNEL).expect("server start");
+
+        // Capability negotiation: the server must settle on H.264.
+        let mut to_server = payloads(client.start(CHANNEL).expect("client start"));
+        for _ in 0..8 {
+            let mut to_client = Vec::new();
+            for payload in to_server.drain(..) {
+                to_client.extend(payloads(server.process(CHANNEL, &payload).expect("server")));
+            }
+            to_client.extend(payloads(server.drain_output()));
+            if to_client.is_empty() {
+                break;
+            }
+            for payload in to_client {
+                to_server.extend(payloads(client.process(CHANNEL, &payload).expect("client")));
+            }
+        }
+        assert!(server.is_ready());
+        assert!(
+            server.supports_avc420(),
+            "negotiated {:?}",
+            server.negotiated_capabilities()
+        );
+
+        // One AVC420 frame covering the whole surface.
+        let stream = OpenH264Encoder::new()
+            .expect("encoder")
+            .encode(EncodeFrame {
+                data: &two_colour_frame(SIZE.into()),
+                width: SIZE.into(),
+                height: SIZE.into(),
+            })
+            .expect("encode");
+        let surface = server.create_surface(SIZE, SIZE).expect("surface");
+        assert!(server.map_surface_to_output(surface, 0, 0));
+        server
+            .send_avc420_frame(
+                surface,
+                &stream,
+                &[Avc420Region::full_frame(SIZE, SIZE, 22)],
+                0,
+            )
+            .expect("frame queued");
+        let mut acknowledged = false;
+        for payload in payloads(server.drain_output()) {
+            acknowledged |= !client
+                .process(CHANNEL, &payload)
+                .expect("client")
+                .is_empty();
+        }
+        assert!(acknowledged, "the client acknowledges the frame");
+
+        // What the session loop does after each PDU.
+        let mut image = DecodedImage::new(PixelFormat::RgbA32, SIZE, SIZE);
+        let composited = ironrdp_session::composite_graphics_pipeline(&mut client, &mut image)
+            .expect("composite");
+        assert!(
+            !composited.regions.is_empty(),
+            "the frame damaged the image"
+        );
+
+        let pixel = |x: usize, y: usize| {
+            let at = y * image.stride() + x * 4;
+            image.data()[at..at + 3].to_vec()
+        };
+        let (left, right) = (pixel(8, 32), pixel(56, 32));
+        assert!(
+            left[0] > 150 && left[2] < 100,
+            "left should be red: {left:?}"
+        );
+        assert!(
+            right[2] > 150 && right[0] < 100,
+            "right should be blue: {right:?}"
+        );
     }
 
     #[test]

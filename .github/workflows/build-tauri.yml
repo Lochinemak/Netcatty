@@ -156,9 +156,16 @@ jobs:
           sudo apt-get install -y \
             build-essential pkg-config file patchelf xdg-utils libxdo-dev \
             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
-            libssl-dev libdbus-1-dev
+            libssl-dev libdbus-1-dev nasm
 
-      - name: Install NASM (aws-lc-sys on Windows)
+      # OpenH264 (the RDP H.264 decoder) uses NASM for its x86_64 SIMD code
+      # and silently builds a much slower C-only decoder without it. arm64
+      # targets assemble their NEON code with the C compiler instead.
+      - name: Install NASM (OpenH264 x86_64 assembly on macOS)
+        if: runner.os == 'macOS'
+        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install nasm
+
+      - name: Install NASM (aws-lc-sys and OpenH264 on Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
