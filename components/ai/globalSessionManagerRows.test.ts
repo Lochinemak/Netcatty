@@ -46,52 +46,157 @@ const baseInput = () => ({
   t,
 });
 
-test("global rows cover every scope: live terminal, other terminal, workspace, dangling, global", () => {
-  const input = baseInput();
+test("global rows cover every scope: live terminal, other terminal, workspace, closed/dangling with host fallback, global", () => {
+  const input = {
+    ...baseInput(),
+    hosts: [
+      { id: "h-1", label: "edge", hostname: "edge.example" },
+      { id: "h-old", label: "prod-web-01", hostname: "10.0.0.5" },
+    ],
+  };
   input.sessions = [
     baseSession({ id: "s-term", title: "Terminal chat", scope: { type: "terminal", targetId: "t-1" } }),
     baseSession({ id: "s-other", title: "Other terminal chat", scope: { type: "terminal", targetId: "t-2" } }),
     baseSession({ id: "s-ws", title: "Workspace chat", scope: { type: "workspace", targetId: "w-1" } }),
+    baseSession({ id: "s-dangling-host", title: "Past host chat", scope: { type: "terminal", targetId: "t-gone", hostIds: ["h-old"] } }),
     baseSession({ id: "s-dangling", title: "Dangling chat", scope: { type: "terminal", targetId: "t-gone" } }),
     baseSession({ id: "s-ws-gone", title: "Dangling ws chat", scope: { type: "workspace", targetId: "w-gone" } }),
     baseSession({ id: "s-global", title: "Global chat", scope: { type: "global" } }),
   ];
   const rows = buildGlobalManagerRows(input);
-  assert.equal(rows.length, 6);
+  assert.equal(rows.length, 7);
   const byId = new Map(rows.map((row) => [row.session.id, row]));
 
   assert.equal(byId.get("s-term")!.scopeState, "idle");
-  assert.ok(byId.get("s-term")!.scopeLabel.includes("edge"));
+  assert.equal(byId.get("s-term")!.scopeLabel, "edge");
+  assert.equal(byId.get("s-term")!.isCurrentView, true);
   assert.equal(byId.get("s-term")!.canActivate, true);
 
   assert.equal(byId.get("s-other")!.scopeState, "idle");
-  assert.ok(byId.get("s-other")!.scopeLabel.includes("core"));
-  // Bound to another open terminal: live, but not activatable here.
-  assert.equal(byId.get("s-other")!.canActivate, false);
+  assert.equal(byId.get("s-other")!.scopeLabel, "core");
+  assert.equal(byId.get("s-other")!.isCurrentView, false);
+  // Every chat is directly openable when the viewing panel has a live scope target.
+  assert.equal(byId.get("s-other")!.canActivate, true);
 
   assert.equal(byId.get("s-ws")!.scopeState, "idle");
-  assert.ok(byId.get("s-ws")!.scopeLabel.includes("Prod"));
-  assert.equal(byId.get("s-ws")!.canActivate, false);
+  assert.equal(byId.get("s-ws")!.scopeLabel, "Prod");
+  assert.equal(byId.get("s-ws")!.canActivate, true);
 
+  // Past/closed terminal chats show their original host label instead of "Detached".
+  assert.equal(byId.get("s-dangling-host")!.scopeState, "dangling");
+  assert.equal(byId.get("s-dangling-host")!.scopeLabel, "prod-web-01");
+  assert.equal(byId.get("s-dangling-host")!.canActivate, true);
+
+  // Without a known host, leave scopeLabel empty rather than showing technical jargon.
   assert.equal(byId.get("s-dangling")!.scopeState, "dangling");
+  assert.equal(byId.get("s-dangling")!.scopeLabel, "");
   assert.equal(byId.get("s-ws-gone")!.scopeState, "dangling");
+  assert.equal(byId.get("s-ws-gone")!.scopeLabel, "");
   assert.equal(byId.get("s-global")!.scopeState, "idle");
   assert.equal(byId.get("s-global")!.scopeLabel, t("ai.chat.chatsScopeGlobal"));
 });
 
-test("active marker follows activeSessionIdMap across scopes", () => {
+test("workspace name snapshot is the fallback for a dangling workspace, but live title wins", () => {
+  const input = {
+    ...baseInput(),
+    hosts: [{ id: "h-old", label: "old-host", hostname: "10.0.0.5" }],
+  };
+  input.sessions = [
+    // Workspace gone: the captured name wins over the host fallback.
+    baseSession({
+      id: "s-snap",
+      scope: { type: "workspace", targetId: "w-gone", hostIds: ["h-old"] },
+      workspaceNameSnapshot: "Prod (old)",
+    }),
+    // Workspace still live: the live title wins even if a stale snapshot exists.
+    baseSession({
+      id: "s-live",
+      scope: { type: "workspace", targetId: "w-1" },
+      workspaceNameSnapshot: "Stale name",
+    }),
+    // Dangling flag with a live workspace present still falls back to the snapshot.
+    baseSession({
+      id: "s-flagged",
+      scope: { type: "workspace", targetId: "w-1" },
+      scopeDangling: true,
+      workspaceNameSnapshot: "Prod (archived)",
+    }),
+  ];
+  const byId = new Map(buildGlobalManagerRows(input).map((row) => [row.session.id, row]));
+  assert.equal(byId.get("s-snap")!.scopeLabel, "Prod (old)");
+  assert.equal(byId.get("s-snap")!.scopeState, "dangling");
+  assert.equal(byId.get("s-live")!.scopeLabel, "Prod");
+  assert.equal(byId.get("s-flagged")!.scopeLabel, "Prod (archived)");
+});
+
+test("active marker distinguishes current panel active chat vs active elsewhere", () => {
   const input = baseInput();
   input.sessions = [
     baseSession({ id: "s-active-here", scope: { type: "terminal", targetId: "t-1" } }),
     baseSession({ id: "s-active-elsewhere", scope: { type: "terminal", targetId: "t-2" } }),
+    baseSession({ id: "s-active-workspace", scope: { type: "workspace", targetId: "w-1" } }),
+    baseSession({ id: "s-stale-active", scope: { type: "terminal", targetId: "t-dead" } }),
     baseSession({ id: "s-idle", scope: { type: "terminal", targetId: "t-1" } }),
   ];
-  input.activeSessionIdMap = { "terminal:t-1": "s-active-here", "terminal:t-2": "s-active-elsewhere" };
+  input.activeSessionIdMap = {
+    "terminal:t-1": "s-active-here",
+    "terminal:t-2": "s-active-elsewhere",
+    "workspace:w-1": "s-active-workspace",
+    "terminal:t-dead": "s-stale-active",
+  };
   const rows = buildGlobalManagerRows(input);
   const byId = new Map(rows.map((row) => [row.session.id, row]));
   assert.equal(byId.get("s-active-here")!.scopeState, "active");
+  assert.equal(byId.get("s-active-here")!.isCurrentActive, true);
+  assert.equal(byId.get("s-active-here")!.isActiveElsewhere, false);
+  assert.equal(byId.get("s-active-here")!.activeElsewhereTarget, null);
   assert.equal(byId.get("s-active-elsewhere")!.scopeState, "active");
+  assert.equal(byId.get("s-active-elsewhere")!.isCurrentActive, false);
+  assert.equal(byId.get("s-active-elsewhere")!.isActiveElsewhere, true);
+  assert.deepEqual(byId.get("s-active-elsewhere")!.activeElsewhereTarget, { type: "terminal", targetId: "t-2" });
+  assert.equal(byId.get("s-active-workspace")!.scopeState, "active");
+  assert.equal(byId.get("s-active-workspace")!.isActiveElsewhere, true);
+  assert.deepEqual(byId.get("s-active-workspace")!.activeElsewhereTarget, { type: "workspace", targetId: "w-1" });
+  // Stale active map entries for closed scopes must not mark a past chat as active elsewhere.
+  assert.equal(byId.get("s-stale-active")!.scopeState, "dangling");
+  assert.equal(byId.get("s-stale-active")!.isActiveElsewhere, false);
+  assert.equal(byId.get("s-stale-active")!.activeElsewhereTarget, null);
   assert.equal(byId.get("s-idle")!.scopeState, "idle");
+  assert.equal(byId.get("s-idle")!.isCurrentActive, false);
+  assert.equal(byId.get("s-idle")!.isActiveElsewhere, false);
+  assert.equal(byId.get("s-idle")!.activeElsewhereTarget, null);
+});
+
+test("workspace member and hidden terminal active pointers are not treated as jumpable elsewhere panels", () => {
+  const input = baseInput();
+  input.terminalInfos = [
+    ...input.terminalInfos,
+    { sessionId: "t-member", hostId: "h-3", label: "member", hostname: "member.example", connected: true, workspaceId: "w-1" },
+    { sessionId: "t-hidden", hostId: "h-4", label: "popout", hostname: "popout.example", connected: true, hiddenFromTabs: true },
+  ];
+  input.sessions = [
+    baseSession({ id: "s-ws-active", scope: { type: "workspace", targetId: "w-1" } }),
+    baseSession({ id: "s-member-retained", scope: { type: "terminal", targetId: "t-member" } }),
+    baseSession({ id: "s-hidden-active", scope: { type: "terminal", targetId: "t-hidden" } }),
+  ];
+  input.activeSessionIdMap = {
+    "workspace:w-1": "s-ws-active",
+    "terminal:t-member": "s-member-retained",
+    "terminal:t-hidden": "s-hidden-active",
+  };
+  const rows = buildGlobalManagerRows(input);
+  const byId = new Map(rows.map((row) => [row.session.id, row]));
+
+  assert.equal(byId.get("s-ws-active")!.isActiveElsewhere, true);
+  assert.deepEqual(byId.get("s-ws-active")!.activeElsewhereTarget, { type: "workspace", targetId: "w-1" });
+
+  assert.equal(byId.get("s-member-retained")!.isActiveElsewhere, false);
+  assert.equal(byId.get("s-member-retained")!.activeElsewhereTarget, null);
+  assert.equal(byId.get("s-member-retained")!.scopeState, "idle");
+
+  assert.equal(byId.get("s-hidden-active")!.isActiveElsewhere, false);
+  assert.equal(byId.get("s-hidden-active")!.activeElsewhereTarget, null);
+  assert.equal(byId.get("s-hidden-active")!.scopeState, "idle");
 });
 
 test("rows sort by updatedAt descending and carry agent labels + counts", () => {
