@@ -147,7 +147,10 @@ Implemented in Rust:
     The desktop follows the pane size: once a resize settles (400 ms) the
     renderer asks for a matching desktop over the Display Control channel
     (MS-RDPEDISP, Windows 8.1 / Server 2012 R2 and later, recent xrdp); a
-    server without it keeps the connect-time size, scaled to the pane.
+    server without it keeps the connect-time size, scaled to the pane. The
+    desktop is requested at the pane's CSS-pixel size with an explicit 100%
+    scale factor, at connect and on every resize: with none, Windows reuses
+    the account's console DPI and the same pane shows less on a 150% host.
     The server certificate is not validated (RDP hosts are normally
     self-signed), matching mstsc's "connect anyway".
   * A connect attempt is bounded (15 s TCP, 45 s handshake) and every outcome,

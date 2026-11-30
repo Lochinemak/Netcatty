@@ -41,6 +41,15 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 type TlsFramed = TokioFramed<ironrdp_tls::TlsStream<TcpStream>>;
 
+/// Desktop scale the server is told to use, in percent.
+///
+/// The desktop is requested at the pane's size in CSS pixels, so 100% makes
+/// remote UI the same size as local UI. It has to be said explicitly: a
+/// client that sends no scale factor gets whatever the account last used on
+/// the console (say 150%), and the same pane then shows far less on one host
+/// than on another.
+const DESKTOP_SCALE_PERCENT: u32 = 100;
+
 /// One wheel notch in RDP rotation units.
 const WHEEL_NOTCH: i16 = 120;
 const MAX_WHEEL_NOTCHES: i16 = 8;
@@ -100,7 +109,7 @@ fn build_config(options: &ConnectOptions) -> Config {
             height: clamp_desktop_size(options.height),
         },
         monitor_layout: None,
-        desktop_scale_factor: 0,
+        desktop_scale_factor: DESKTOP_SCALE_PERCENT,
         desktop_physical_size: None,
         desktop_orientation: None,
         device_scale_factor: None,
@@ -535,7 +544,9 @@ async fn send_pending_resize<W: FramedWrite>(
     resize: &mut ResizeRequest,
     writer: &mut W,
 ) -> CoreResult<()> {
-    let frame = resize.take_frame(|width, height| stage.encode_resize(width, height, None, None));
+    let frame = resize.take_frame(|width, height| {
+        stage.encode_resize(width, height, Some(DESKTOP_SCALE_PERCENT), None)
+    });
     if let Some(frame) = frame {
         writer
             .write_all(&frame)
@@ -1062,6 +1073,9 @@ mod tests {
             height: 20_000,
         });
         assert!(config.enable_tls && config.enable_credssp);
+        // Without an explicit scale the server reuses the account's console
+        // DPI, and hosts show different amounts of the same pane.
+        assert_eq!(config.desktop_scale_factor, 100);
         assert_eq!(config.domain, None, "a blank domain is dropped");
         assert_eq!(config.desktop_size.width, crate::MIN_DESKTOP_SIZE);
         assert_eq!(config.desktop_size.height, crate::MAX_DESKTOP_SIZE);
