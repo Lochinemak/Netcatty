@@ -571,6 +571,7 @@ function AppViewInner({ domains }: AppViewProps) {
         onEditHost={handleEditHostFromOverlay}
         onRenameWorkspace={startWorkspaceRename}
         onCopyWorkspace={copyWorkspaceWithCurrentShell}
+        onRequestAddToWorkspace={handleRequestAddToWorkspace}
         onCloseWorkspace={closeWorkspace}
         onCloseLogView={closeLogView}
         onCloseTabsBatch={closeTabsBatch}

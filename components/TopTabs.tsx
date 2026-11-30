@@ -216,6 +216,7 @@ interface TopTabsProps {
     tabInsertionTarget?: { tabId: string; position: 'before' | 'after'; additionalTabIds?: readonly string[] },
   ) => void;
   onAppendHostToWorkspace?: (workspaceId: string, hostId: string) => void;
+  onRequestAddToWorkspace?: (workspaceId: string) => void;
   showSftpTab: boolean;
   showHostTreeSidebar: boolean;
   switchTabKeyBinding: Pick<KeyBinding, 'mac' | 'pc'> | null;
@@ -268,6 +269,7 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
   onReorderTabs,
   onRemoveSessionFromWorkspace,
   onAppendHostToWorkspace,
+  onRequestAddToWorkspace,
   showSftpTab,
   showHostTreeSidebar,
   switchTabKeyBinding,
@@ -1028,6 +1030,7 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
             onTabDrop={handleTabDrop}
             onRenameWorkspace={onRenameWorkspace}
             onCopyWorkspace={onCopyWorkspace}
+            onRequestAddToWorkspace={onRequestAddToWorkspace}
             onCloseWorkspace={onCloseWorkspace}
             onDetachSessionFromWorkspace={handleDetachSessionFromWorkspace}
             renderBulkCloseItems={renderBulkCloseItems}
@@ -1383,6 +1386,7 @@ export const topTabsAreEqual = (prev: TopTabsProps, next: TopTabsProps): boolean
     prev.onCopySessionToNewWindow === next.onCopySessionToNewWindow &&
     prev.onEditHost === next.onEditHost &&
     prev.onAppendHostToWorkspace === next.onAppendHostToWorkspace &&
+    prev.onRequestAddToWorkspace === next.onRequestAddToWorkspace &&
     prev.onCopyWorkspace === next.onCopyWorkspace &&
     prev.onOpenSettings === next.onOpenSettings &&
     prev.onLockApp === next.onLockApp &&

@@ -998,6 +998,7 @@ interface WorkspaceTopTabProps {
   onTabDrop: (e: React.DragEvent, targetTabId: string) => void;
   onRenameWorkspace: (workspaceId: string) => void;
   onCopyWorkspace: (workspaceId: string) => void;
+  onRequestAddToWorkspace?: (workspaceId: string) => void;
   onCloseWorkspace: (workspaceId: string) => void;
   onDetachSessionFromWorkspace?: (workspaceId: string, sessionId: string) => void;
   /** Sessions for Detach menu; each menu item applies live presentation itself. */
@@ -1050,6 +1051,7 @@ export const WorkspaceTopTab: React.FC<WorkspaceTopTabProps> = memo(({
   onTabDrop,
   onRenameWorkspace,
   onCopyWorkspace,
+  onRequestAddToWorkspace,
   onCloseWorkspace,
   onDetachSessionFromWorkspace,
   renderBulkCloseItems,
@@ -1161,6 +1163,11 @@ export const WorkspaceTopTab: React.FC<WorkspaceTopTabProps> = memo(({
         <ContextMenuItem onClick={() => onCopyWorkspace(workspace.id)}>
           {t('tabs.copyTab')}
         </ContextMenuItem>
+        {onRequestAddToWorkspace && (
+          <ContextMenuItem onClick={() => onRequestAddToWorkspace(workspace.id)}>
+            {t('tabs.addSessionToWorkspace')}
+          </ContextMenuItem>
+        )}
         {onDetachSessionFromWorkspace && detachSessions.map((session) => (
           <WorkspaceDetachSessionMenuItem
             key={session.id}
