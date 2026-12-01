@@ -137,6 +137,9 @@ Implemented in Rust:
   desktops split and move between tabs like terminals.
   * VNC: no-auth and VNC password authentication; Raw / CopyRect / ZRLE
     encodings; pointer, wheel and keyboard input; remote → local clipboard text.
+    Decoded tiles go into a framebuffer the engine keeps; an update is sent to
+    the renderer in a few coalesced rectangles once it has arrived (a 4 ms
+    pause, or 40 ms at most), not one channel message per 64×64 ZRLE tile.
   * RDP: TLS + NLA (CredSSP with NTLM) logon with user name, password and
     optional domain; keyboard (scancodes, Unicode fallback), mouse and wheel.
     Graphics arrive through the Graphics Pipeline (MS-RDPEGFX 8.0–10.7:

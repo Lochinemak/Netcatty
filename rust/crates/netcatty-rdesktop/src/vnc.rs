@@ -1,17 +1,23 @@
 //! VNC (RFB) sessions on top of `vnc-rs`.
 
+use crate::framebuffer::{Framebuffer, Region};
 use crate::net::{connect_tcp, with_handshake_timeout};
-use crate::{make_opaque, ConnectOptions, EventSink, RemoteEvent, RemoteInput};
+use crate::{ConnectOptions, EventSink, RemoteEvent, RemoteInput};
 use netcatty_core::{CoreError, CoreResult};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::time::{Instant, MissedTickBehavior};
 use vnc::{PixelFormat, VncClient, VncConnector, VncEncoding, VncError, VncEvent, X11Event};
 
 /// How often an incremental framebuffer update is requested. RFB is pull
 /// based: the server only sends changes the client asked for.
 const REFRESH_INTERVAL: Duration = Duration::from_millis(33);
-/// Idle wait between two polls of the decoder queue.
-const IDLE_POLL: Duration = Duration::from_millis(4);
+/// Decoded rectangles are shown once none has arrived for this long: the
+/// tiles of one update come back to back, so the pause marks its end.
+const FLUSH_QUIET: Duration = Duration::from_millis(4);
+/// Longest a decoded rectangle waits to be shown while an update keeps
+/// arriving (a large update over a slow link).
+const FLUSH_MAX_DELAY: Duration = Duration::from_millis(40);
 
 // Pointer button mask bits of the RFB PointerEvent message.
 const WHEEL_UP: u8 = 1 << 3;
@@ -61,45 +67,92 @@ async fn pump(
 ) -> CoreResult<()> {
     let mut connected = false;
     let mut buttons = 0u8;
-    let mut last_refresh = Instant::now() - REFRESH_INTERVAL;
+    let mut screen = Screen::default();
+    let mut refresh = tokio::time::interval(REFRESH_INTERVAL);
+    refresh.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
     loop {
+        let flush_at = screen.flush_deadline();
         // `VncClient::recv_event` holds the client lock while it waits, which
-        // would block `input`; poll the decoder queue instead.
-        let mut idle = true;
-        while let Some(event) = client.poll_event().await.map_err(vnc_error)? {
-            idle = false;
-            handle_event(event, &mut connected, sink)?;
-        }
-
-        while let Ok(input) = inputs.try_recv() {
-            idle = false;
-            send_input(client, input, &mut buttons).await?;
-        }
-
-        if last_refresh.elapsed() >= REFRESH_INTERVAL {
-            client.input(X11Event::Refresh).await.map_err(vnc_error)?;
-            last_refresh = Instant::now();
-        }
-
-        if idle {
-            tokio::select! {
-                _ = tokio::time::sleep(IDLE_POLL) => {}
-                input = inputs.recv() => match input {
-                    Some(input) => send_input(client, input, &mut buttons).await?,
-                    // Every handle is gone: nobody can drive or close the
-                    // session any more.
-                    None => return Ok(()),
-                },
+        // would block `input`. `select!` drops the losing futures before it
+        // runs a branch, so the lock is free again by the time input is sent.
+        tokio::select! {
+            event = client.recv_event() => {
+                let event = event.map_err(vnc_error)?;
+                handle_event(event, &mut connected, &mut screen, sink)?;
             }
+            input = inputs.recv() => match input {
+                Some(input) => send_input(client, input, &mut buttons).await?,
+                // Every handle is gone: nobody can drive or close the
+                // session any more.
+                None => return Ok(()),
+            },
+            _ = refresh.tick() => {
+                client.input(X11Event::Refresh).await.map_err(vnc_error)?;
+            }
+            _ = sleep_until_some(flush_at), if flush_at.is_some() => screen.flush(sink),
         }
     }
 }
 
-fn handle_event(event: VncEvent, connected: &mut bool, sink: &EventSink) -> CoreResult<()> {
+/// The framebuffer plus when its pending damage arrived, to decide when an
+/// update is complete enough to show.
+///
+/// `vnc-rs` reports no end of a FramebufferUpdate, only its rectangles (ZRLE
+/// in 64×64 tiles). The tiles of one update arrive back to back, so a short
+/// pause means the update is complete; a long update over a slow link is
+/// still shown at a steady rate rather than all at the end.
+#[derive(Default)]
+struct Screen {
+    framebuffer: Framebuffer,
+    first_damage: Option<Instant>,
+    last_damage: Option<Instant>,
+}
+
+impl Screen {
+    fn damaged(&mut self) {
+        let now = Instant::now();
+        self.first_damage.get_or_insert(now);
+        self.last_damage = Some(now);
+    }
+
+    fn flush_deadline(&self) -> Option<Instant> {
+        let (first, last) = (self.first_damage?, self.last_damage?);
+        Some((last + FLUSH_QUIET).min(first + FLUSH_MAX_DELAY))
+    }
+
+    fn flush(&mut self, sink: &EventSink) {
+        self.first_damage = None;
+        self.last_damage = None;
+        if self.framebuffer.has_damage() {
+            self.framebuffer.flush(sink);
+        }
+    }
+
+    fn resize(&mut self, width: u16, height: u16) {
+        self.framebuffer.resize(width, height);
+        self.first_damage = None;
+        self.last_damage = None;
+    }
+}
+
+async fn sleep_until_some(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}
+
+fn handle_event(
+    event: VncEvent,
+    connected: &mut bool,
+    screen: &mut Screen,
+    sink: &EventSink,
+) -> CoreResult<()> {
     match event {
-        VncEvent::SetResolution(screen) => {
-            let (width, height) = (screen.width, screen.height);
+        VncEvent::SetResolution(size) => {
+            let (width, height) = (size.width, size.height);
+            screen.resize(width, height);
             if *connected {
                 sink(RemoteEvent::Resize { width, height });
             } else {
@@ -107,7 +160,7 @@ fn handle_event(event: VncEvent, connected: &mut bool, sink: &EventSink) -> Core
                 sink(RemoteEvent::Connected { width, height });
             }
         }
-        VncEvent::RawImage(rect, mut rgba) => {
+        VncEvent::RawImage(rect, rgba) => {
             let expected = usize::from(rect.width) * usize::from(rect.height) * 4;
             if rgba.len() != expected {
                 tracing::debug!(
@@ -117,23 +170,17 @@ fn handle_event(event: VncEvent, connected: &mut bool, sink: &EventSink) -> Core
                 );
                 return Ok(());
             }
-            make_opaque(&mut rgba);
-            sink(RemoteEvent::Frame {
-                x: rect.x,
-                y: rect.y,
-                width: rect.width,
-                height: rect.height,
-                rgba,
-            });
+            let region = Region::new(rect.x, rect.y, rect.width, rect.height);
+            screen.framebuffer.put(region, &rgba);
+            screen.damaged();
         }
-        VncEvent::Copy(dst, src) => sink(RemoteEvent::CopyRect {
-            src_x: src.x,
-            src_y: src.y,
-            dst_x: dst.x,
-            dst_y: dst.y,
-            width: dst.width,
-            height: dst.height,
-        }),
+        // Applied to the local copy rather than forwarded: the renderer must
+        // not copy pixels whose update is still waiting here to be flushed.
+        VncEvent::Copy(dst, src) => {
+            let region = Region::new(dst.x, dst.y, dst.width, dst.height);
+            screen.framebuffer.copy(src.x, src.y, region);
+            screen.damaged();
+        }
         VncEvent::Bell => sink(RemoteEvent::Bell),
         VncEvent::Text(text) => sink(RemoteEvent::Clipboard(text)),
         VncEvent::Error(message) => return Err(CoreError::network(message)),

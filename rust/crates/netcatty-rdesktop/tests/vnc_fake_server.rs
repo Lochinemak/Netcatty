@@ -1,5 +1,6 @@
 //! End-to-end check of the VNC engine against a minimal in-process RFB 3.8
-//! server: handshake without authentication, one raw rectangle, then input.
+//! server: handshake without authentication, one update split into several
+//! raw rectangles, then input.
 
 use netcatty_rdesktop::{
     spawn, ConnectOptions, EventSink, RemoteEvent, RemoteInput, RemoteProtocol,
@@ -75,16 +76,18 @@ async fn serve(mut socket: TcpStream, seen: mpsc::UnboundedSender<Seen>) -> std:
                     continue;
                 }
                 sent_frame = true;
-                // One raw rectangle covering the whole desktop. Pixel (x, y)
-                // is [10 + x, 20 + y, 30, 0] in the client's RGBA format.
-                let mut update = vec![0u8, 0, 0, 1];
-                for value in [0u16, 0, WIDTH, HEIGHT] {
-                    update.extend_from_slice(&value.to_be_bytes());
-                }
-                update.extend_from_slice(&0i32.to_be_bytes());
-                for y in 0..HEIGHT {
-                    for x in 0..WIDTH {
-                        update.extend_from_slice(&[10 + x as u8, 20 + y as u8, 30, 0]);
+                // The desktop as four raw 2×1 rectangles in one update, the
+                // way a decoder splits an update into tiles; the client must
+                // show them as one frame. Pixel (x, y) is [10 + x, 20 + y, 30, 0]
+                // in the client's RGBA format.
+                let mut update = vec![0u8, 0, 0, 4];
+                for (rx, ry) in [(0u16, 0u16), (2, 0), (0, 1), (2, 1)] {
+                    for value in [rx, ry, 2, 1] {
+                        update.extend_from_slice(&value.to_be_bytes());
+                    }
+                    update.extend_from_slice(&0i32.to_be_bytes());
+                    for x in rx..rx + 2 {
+                        update.extend_from_slice(&[10 + x as u8, 20 + ry as u8, 30, 0]);
                     }
                 }
                 socket.write_all(&update).await?;
@@ -179,6 +182,7 @@ async fn vnc_session_receives_frames_and_forwards_input() {
         }
     };
     let (x, y, width, height, rgba) = frame;
+    // The four rectangles were coalesced into one frame.
     assert_eq!((x, y, width, height), (0, 0, WIDTH, HEIGHT));
     assert_eq!(rgba.len(), usize::from(WIDTH) * usize::from(HEIGHT) * 4);
     // First pixel and the last one; alpha is forced opaque.

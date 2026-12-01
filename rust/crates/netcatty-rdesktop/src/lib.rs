@@ -12,6 +12,7 @@
 //! Both engines speak the same [`RemoteEvent`] / [`RemoteInput`] vocabulary so
 //! the renderer needs a single view for them.
 
+mod framebuffer;
 mod net;
 pub mod rdp;
 pub mod vnc;
