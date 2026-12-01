@@ -202,6 +202,12 @@ const ComposerSendUi = React.memo(function ComposerSendUi({
 
 interface ChatInputProps {
   value: string;
+  /**
+   * Monotonic revision bumped by the parent whenever an authoritative reset
+   * (e.g. post-send draft clear) must be applied to the uncontrolled textarea
+   * even when `value` stayed equal across renders (such as `""` -> `""`).
+   */
+  valueRevision?: number;
   onChange: (value: string) => void;
   onSend: () => void;
   onCompact?: () => void;
@@ -291,6 +297,7 @@ interface ChatInputProps {
 
 const ChatInput: React.FC<ChatInputProps> = ({
   value,
+  valueRevision = 0,
   onChange,
   onSend,
   onCompact,
@@ -528,15 +535,18 @@ const ChatInput: React.FC<ChatInputProps> = ({
     textareaRef.current?.value ?? composerTextRef.current
   ), []);
 
+  const lastValueRevisionRef = useRef(valueRevision);
   useEffect(() => {
-    if (value === pushedParentTextRef.current) return;
+    const revisionChanged = valueRevision !== lastValueRevisionRef.current;
+    lastValueRevisionRef.current = valueRevision;
+    if (!revisionChanged && value === pushedParentTextRef.current) return;
     pushedParentTextRef.current = value;
     composerTextRef.current = value;
     if (textareaRef.current && textareaRef.current.value !== value) {
       textareaRef.current.value = value;
     }
     syncHasComposerText(value);
-  }, [syncHasComposerText, value]);
+  }, [syncHasComposerText, value, valueRevision]);
 
   const commitComposerText = useCallback((next: string) => {
     composerTextRef.current = next;
@@ -1865,6 +1875,7 @@ function contextUsageEqual(
 function chatInputPropsAreEqual(prev: ChatInputProps, next: ChatInputProps): boolean {
   return (
     prev.value === next.value
+    && prev.valueRevision === next.valueRevision
     && prev.onChange === next.onChange
     && prev.onSend === next.onSend
     && prev.onCompact === next.onCompact

@@ -821,8 +821,14 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     showSessionView(scopeKey, sessionId);
   }, [scopeKey, showSessionView]);
 
+  const [composerValueRevision, setComposerValueRevision] = useState(0);
+
   const discardPendingComposerText = useCallback(() => {
     pendingComposerTextRef.current = null;
+    if (currentDraftRef.current) {
+      currentDraftRef.current = { ...currentDraftRef.current, text: '' };
+    }
+    setComposerValueRevision((rev) => rev + 1);
   }, []);
 
   const clearScopeDraft = useCallback((options?: { keepPendingText?: boolean }) => {
@@ -2407,6 +2413,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         contextUsage={contextUsage}
         canCompact={canCompact}
         inputValue={inputValue}
+        inputValueRevision={composerValueRevision}
         setInputValue={setInputValue}
         handleSend={handleSend}
         handleCompact={handleCompact}
