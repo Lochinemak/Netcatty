@@ -151,6 +151,16 @@ Windows release builds a `data` directory beside the executable (or beside
 portable ZIP built by `build-tauri.yml` ships that empty `data` directory, and
 the updater reports it as unsupported (manual download, see ipc-update.md).
 
+`*-portable-webview2.zip` also carries a WebView2 Fixed Version runtime in
+`WebView2\` beside the executable, for machines with no Evergreen runtime and
+no admin rights to install one. `webview2_runtime.rs` uses it only when
+`tauri::webview_version()` finds no installed runtime and
+`WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` is not already set: it first grants the
+AppContainer SIDs read access to the folder with `icacls` (Microsoft's
+requirement for a fixed runtime outside Program Files; a `.netcatty-acl`
+marker holding the folder path makes it run once per location), then sets
+that variable before the first webview is created.
+
 ## Not ported
 
 * App Lock gating (out of scope): the Dock host list is never hidden and

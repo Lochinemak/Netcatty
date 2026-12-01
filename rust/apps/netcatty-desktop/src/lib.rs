@@ -21,6 +21,8 @@ pub mod sessions;
 pub mod state;
 pub mod stream;
 mod text_substitution;
+#[cfg(any(windows, test))]
+mod webview2_runtime;
 
 use netcatty_store::CredentialCipher;
 use tauri::Manager;
@@ -116,6 +118,10 @@ pub fn run() {
     netcatty_rdesktop::rdp::ensure_crypto_provider();
     // Before any webview: WebKit reads these switches when it starts.
     text_substitution::disable();
+    // Before any webview: the WebView2 loader reads the runtime location
+    // when the first one is created.
+    #[cfg(windows)]
+    webview2_runtime::use_bundled_runtime_if_needed();
 
     let context = tauri::generate_context!();
     commands::diagnostics::install_panic_hook(commands::diagnostics::crash_log_for(

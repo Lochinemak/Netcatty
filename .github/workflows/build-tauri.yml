@@ -419,12 +419,21 @@ jobs:
       # manual download instead of running the installer. On Windows the
       # resource directory is the executable's own directory, so the bundled
       # resources are copied beside it with the same layout the installers
-      # use (bundle.resources in tauri.ci.conf.json). WebView2 is not
-      # bundled; Windows 10/11 ship it.
+      # use (bundle.resources in tauri.ci.conf.json).
+      #
+      # A second ZIP, *-portable-webview2.zip, adds a WebView2 Fixed Version
+      # runtime in `WebView2\` for machines without the Evergreen runtime and
+      # without admin rights to install it. The app uses it only when no
+      # runtime is installed (webview2_runtime.rs). The cab comes from
+      # `vars.WEBVIEW2_FIXED_RUNTIME_URL` when set, else the newest x64 link
+      # on Microsoft's WebView2 download page. Best effort: without it only
+      # the plain ZIP is published.
       - name: Package Windows portable ZIP
         if: runner.os == 'Windows'
         shell: bash
         working-directory: ${{ env.APP_DIR }}
+        env:
+          WEBVIEW2_FIXED_RUNTIME_URL: ${{ vars.WEBVIEW2_FIXED_RUNTIME_URL || '' }}
         run: |
           for target in ${{ matrix.targets }}; do
             case "$target" in
@@ -457,6 +466,43 @@ jobs:
             zip="$GITHUB_WORKSPACE/out/Netcatty_${version}_${arch}-portable.zip"
             (cd "$stage" && 7z a -tzip -mx=9 "$zip" Netcatty > /dev/null)
             7z l "$zip" | tail -n 3
+
+            url="$WEBVIEW2_FIXED_RUNTIME_URL"
+            if [[ -z "$url" ]]; then
+              url="$(ARCH="$arch" node -e '
+                (async () => {
+                  const res = await fetch("https://developer.microsoft.com/en-us/microsoft-edge/webview2/");
+                  const page = (await res.text()).replaceAll("\\u002F", "/");
+                  const re = new RegExp(`https://[^"\\s]+?Microsoft\\.WebView2\\.FixedVersionRuntime\\.([\\d.]+)\\.${process.env.ARCH}\\.cab`, "g");
+                  const found = [...page.matchAll(re)].map((m) => ({ url: m[0], v: m[1].split(".").map(Number) }));
+                  found.sort((a, b) => { for (let i = 0; i < 4; i++) if (a.v[i] !== b.v[i]) return b.v[i] - a.v[i]; return 0; });
+                  if (found[0]) process.stdout.write(found[0].url);
+                })().catch((err) => console.error(err));
+              ')"
+            fi
+            if [[ -z "$url" ]]; then
+              echo "::warning::no WebView2 Fixed Version runtime found for $arch; *-portable-webview2.zip skipped"
+              continue
+            fi
+            echo "WebView2 runtime: $url"
+            cab="$RUNNER_TEMP/webview2-$arch.cab"
+            expanded="$RUNNER_TEMP/webview2-$arch"
+            rm -rf "$expanded" && mkdir -p "$expanded"
+            if ! curl -fsSL --retry 3 -o "$cab" "$url" \
+              || ! /c/Windows/System32/expand.exe "$(cygpath -w "$cab")" -F:'*' "$(cygpath -w "$expanded")" > /dev/null; then
+              echo "::warning::could not fetch or unpack the WebView2 runtime; *-portable-webview2.zip skipped"
+              continue
+            fi
+            runtime="$(dirname "$(find "$expanded" -name msedgewebview2.exe | head -n 1)")"
+            if [[ ! -f "$runtime/msedgewebview2.exe" ]]; then
+              echo "::warning::no msedgewebview2.exe in the WebView2 cab; *-portable-webview2.zip skipped"
+              continue
+            fi
+            mv "$runtime" "$stage/Netcatty/WebView2"
+            zip="$GITHUB_WORKSPACE/out/Netcatty_${version}_${arch}-portable-webview2.zip"
+            (cd "$stage" && 7z a -tzip -mx=5 "$zip" Netcatty > /dev/null)
+            7z l "$zip" | tail -n 3
+            rm -rf "$cab" "$expanded"
           done
           ls -la "$GITHUB_WORKSPACE/out"
 
