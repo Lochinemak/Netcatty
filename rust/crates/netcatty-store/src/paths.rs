@@ -75,8 +75,9 @@ impl AppPaths {
 /// Windows ZIP / portable builds (Electron: `electron/portableData.cjs`): a
 /// `data` directory beside the executable (or beside the portable launcher,
 /// `PORTABLE_EXECUTABLE_DIR`) holds all app data. Release builds on Windows
-/// only, like Electron's `app.isPackaged` gate.
-fn portable_data_dir_beside_executable() -> Option<PathBuf> {
+/// only, like Electron's `app.isPackaged` gate. Also tells the updater it is
+/// running from the portable ZIP, which an installer must not replace.
+pub fn portable_data_dir_beside_executable() -> Option<PathBuf> {
     if !cfg!(windows) || cfg!(debug_assertions) {
         return None;
     }

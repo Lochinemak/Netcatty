@@ -93,9 +93,13 @@ is reported unsupported when:
   or bundle type) and not a deb / rpm bundle — snaps, tarballs, distro
   packages. AppImages are replaced in place; deb / rpm bundles are installed
   through `dpkg -i` / `rpm -U` with `pkexec` / a graphical sudo, the
-  package-manager path Electron used for its marked deb / rpm / pacman builds.
+  package-manager path Electron used for its marked deb / rpm / pacman builds;
+* on Windows, the app runs from the portable ZIP (`Netcatty_<v>_x64-portable.zip`,
+  recognised by the `data` directory beside the executable): the installer
+  would put a second copy under Program Files instead of replacing the
+  unpacked folder.
 
-macOS and Windows release bundles are always supported (`.app.tar.gz`
+Other macOS and Windows release bundles are always supported (`.app.tar.gz`
 replacing the bundle, NSIS / MSI installer in passive mode).
 
 ## Dirty-editor guard

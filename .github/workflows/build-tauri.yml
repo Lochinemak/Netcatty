@@ -412,6 +412,54 @@ jobs:
           fi
           ls -la out
 
+      # Portable ZIP: unzip and run, nothing installed. The empty `data`
+      # directory beside Netcatty.exe switches the app into portable mode
+      # (AppPaths::resolve in netcatty-store): every persistent file stays in
+      # that folder instead of %APPDATA%, and the in-app updater offers a
+      # manual download instead of running the installer. On Windows the
+      # resource directory is the executable's own directory, so the bundled
+      # resources are copied beside it with the same layout the installers
+      # use (bundle.resources in tauri.ci.conf.json). WebView2 is not
+      # bundled; Windows 10/11 ship it.
+      - name: Package Windows portable ZIP
+        if: runner.os == 'Windows'
+        shell: bash
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          for target in ${{ matrix.targets }}; do
+            case "$target" in
+              x86_64-pc-windows-msvc) arch=x64 ;;
+              aarch64-pc-windows-msvc) arch=arm64 ;;
+              *) continue ;;
+            esac
+            exe="$GITHUB_WORKSPACE/rust/target/$target/release/netcatty-desktop.exe"
+            if [[ ! -f "$exe" ]]; then
+              echo "::error::no executable at $exe"
+              exit 1
+            fi
+            stage="$RUNNER_TEMP/portable-$target"
+            rm -rf "$stage"
+            mkdir -p "$stage/Netcatty/data"
+            cp -v "$exe" "$stage/Netcatty/Netcatty.exe"
+            version="$(STAGE="$stage/Netcatty" node -e '
+              const fs = require("node:fs");
+              const path = require("node:path");
+              const base = JSON.parse(fs.readFileSync("tauri.conf.json", "utf8"));
+              const ci = JSON.parse(fs.readFileSync("tauri.ci.conf.json", "utf8"));
+              for (const [from, to] of Object.entries(ci.bundle?.resources ?? {})) {
+                const dest = path.join(process.env.STAGE, to);
+                fs.mkdirSync(path.dirname(dest), { recursive: true });
+                fs.cpSync(from, dest, { recursive: true });
+                console.error(`${from} -> ${to}`);
+              }
+              process.stdout.write(ci.version || base.version);
+            ')"
+            zip="$GITHUB_WORKSPACE/out/Netcatty_${version}_${arch}-portable.zip"
+            (cd "$stage" && 7z a -tzip -mx=9 "$zip" Netcatty > /dev/null)
+            7z l "$zip" | tail -n 3
+          done
+          ls -la "$GITHUB_WORKSPACE/out"
+
       # The upload is the only step after a long release build that talks to
       # the network, and a runner DNS blip there (ENOTFOUND on CreateArtifact)
       # used to discard the whole build. Retry it once after a pause;

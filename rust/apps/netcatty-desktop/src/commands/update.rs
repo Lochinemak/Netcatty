@@ -201,6 +201,10 @@ pub enum Unsupported {
     SigningKeyMissing,
     /// Linux build without a known package type (snap, tarball, …).
     LinuxPackage,
+    /// Windows portable ZIP (a `data` directory beside the executable). The
+    /// updater would run the NSIS / MSI installer, which installs a second
+    /// copy elsewhere instead of replacing the unpacked folder.
+    Portable,
 }
 
 impl Unsupported {
@@ -212,6 +216,9 @@ impl Unsupported {
                 "Auto-update is disabled in this build (no update signing key)."
             }
             Self::LinuxPackage => "Auto-update is not supported on this platform/package format.",
+            Self::Portable => {
+                "Auto-update is not available in the portable build; download the new ZIP manually."
+            }
         }
     }
 }
@@ -239,6 +246,7 @@ pub fn support_for(
     pubkey_configured: bool,
     linux: bool,
     linux_package: Option<&str>,
+    portable: bool,
 ) -> Result<(), Unsupported> {
     if debug_build {
         return Err(Unsupported::DevBuild);
@@ -251,6 +259,9 @@ pub fn support_for(
     }
     if linux && linux_package.is_none() {
         return Err(Unsupported::LinuxPackage);
+    }
+    if portable {
+        return Err(Unsupported::Portable);
     }
     Ok(())
 }
@@ -671,6 +682,7 @@ fn support<R: Runtime>(app: &AppHandle<R>) -> Result<(), Unsupported> {
         pubkey_ok,
         cfg!(target_os = "linux"),
         linux_package_type(),
+        netcatty_store::paths::portable_data_dir_beside_executable().is_some(),
     )
 }
 
@@ -1246,25 +1258,29 @@ mod tests {
     #[test]
     fn support_matrix() {
         assert_eq!(
-            support_for(true, true, true, false, None),
+            support_for(true, true, true, false, None, false),
             Err(Unsupported::DevBuild)
         );
         assert_eq!(
-            support_for(false, false, true, false, None),
+            support_for(false, false, true, false, None, false),
             Err(Unsupported::PluginUnavailable)
         );
         assert_eq!(
-            support_for(false, true, false, false, None),
+            support_for(false, true, false, false, None, false),
             Err(Unsupported::SigningKeyMissing)
         );
         assert_eq!(
-            support_for(false, true, true, true, None),
+            support_for(false, true, true, true, None, false),
             Err(Unsupported::LinuxPackage)
         );
         for pkg in ["AppImage", "deb", "rpm"] {
-            assert_eq!(support_for(false, true, true, true, Some(pkg)), Ok(()));
+            assert_eq!(support_for(false, true, true, true, Some(pkg), false), Ok(()));
         }
-        assert_eq!(support_for(false, true, true, false, None), Ok(()));
+        assert_eq!(support_for(false, true, true, false, None, false), Ok(()));
+        assert_eq!(
+            support_for(false, true, true, false, None, true),
+            Err(Unsupported::Portable)
+        );
     }
 
     #[test]
