@@ -6,11 +6,15 @@ use crate::{ConnectOptions, EventSink, RemoteEvent, RemoteInput};
 use netcatty_core::{CoreError, CoreResult};
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
-use tokio::time::{Instant, MissedTickBehavior};
+use tokio::time::Instant;
 use vnc::{PixelFormat, VncClient, VncConnector, VncEncoding, VncError, VncEvent, X11Event};
 
-/// How often an incremental framebuffer update is requested. RFB is pull
-/// based: the server only sends changes the client asked for.
+/// RFB is pull based: the server only sends changes the client asked for.
+/// The next incremental update is requested as soon as the previous one has
+/// arrived (in `pump`); this is the longest the client goes
+/// without asking, for updates that carry nothing to show (an empty update,
+/// a bell) and servers that answer a request with nothing instead of
+/// holding it until something changes.
 const REFRESH_INTERVAL: Duration = Duration::from_millis(33);
 /// Decoded rectangles are shown once none has arrived for this long: the
 /// tiles of one update come back to back, so the pause marks its end.
@@ -68,8 +72,8 @@ async fn pump(
     let mut connected = false;
     let mut buttons = 0u8;
     let mut screen = Screen::default();
-    let mut refresh = tokio::time::interval(REFRESH_INTERVAL);
-    refresh.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    // `vnc-rs` sends the first (full) request itself.
+    let mut next_refresh = Instant::now() + REFRESH_INTERVAL;
 
     loop {
         let flush_at = screen.flush_deadline();
@@ -87,12 +91,24 @@ async fn pump(
                 // session any more.
                 None => return Ok(()),
             },
-            _ = refresh.tick() => {
-                client.input(X11Event::Refresh).await.map_err(vnc_error)?;
+            _ = tokio::time::sleep_until(next_refresh) => {
+                request_update(client, &mut next_refresh).await?;
             }
-            _ = sleep_until_some(flush_at), if flush_at.is_some() => screen.flush(sink),
+            _ = sleep_until_some(flush_at), if flush_at.is_some() => {
+                screen.flush(sink);
+                // The update is in: ask for the next one now rather than at
+                // the next tick, so a window drag runs at the rate the
+                // server and the link allow instead of 30 fps minus a wait.
+                request_update(client, &mut next_refresh).await?;
+            }
         }
     }
+}
+
+async fn request_update(client: &VncClient, next_refresh: &mut Instant) -> CoreResult<()> {
+    client.input(X11Event::Refresh).await.map_err(vnc_error)?;
+    *next_refresh = Instant::now() + REFRESH_INTERVAL;
+    Ok(())
 }
 
 /// The framebuffer plus when its pending damage arrived, to decide when an

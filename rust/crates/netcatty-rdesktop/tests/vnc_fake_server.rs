@@ -21,7 +21,8 @@ enum Seen {
     Key { down: bool, keysym: u32 },
 }
 
-async fn serve(mut socket: TcpStream, seen: mpsc::UnboundedSender<Seen>) -> std::io::Result<()> {
+/// RFB 3.8 handshake without authentication, up to and including ServerInit.
+async fn handshake(socket: &mut TcpStream) -> std::io::Result<()> {
     socket.write_all(b"RFB 003.008\n").await?;
     let mut version = [0u8; 12];
     socket.read_exact(&mut version).await?;
@@ -48,7 +49,11 @@ async fn serve(mut socket: TcpStream, seen: mpsc::UnboundedSender<Seen>) -> std:
     let name = b"fake";
     init.extend_from_slice(&(name.len() as u32).to_be_bytes());
     init.extend_from_slice(name);
-    socket.write_all(&init).await?;
+    socket.write_all(&init).await
+}
+
+async fn serve(mut socket: TcpStream, seen: mpsc::UnboundedSender<Seen>) -> std::io::Result<()> {
+    handshake(&mut socket).await?;
 
     let mut sent_frame = false;
     loop {
@@ -248,4 +253,93 @@ async fn vnc_session_receives_frames_and_forwards_input() {
             break;
         }
     }
+}
+
+/// Answers every FramebufferUpdateRequest at once with a one-pixel update and
+/// reports each request it saw.
+async fn serve_every_request(
+    mut socket: TcpStream,
+    requests: mpsc::UnboundedSender<()>,
+) -> std::io::Result<()> {
+    handshake(&mut socket).await?;
+    loop {
+        let mut kind = [0u8; 1];
+        socket.read_exact(&mut kind).await?;
+        match kind[0] {
+            0 => {
+                let mut rest = [0u8; 19];
+                socket.read_exact(&mut rest).await?;
+            }
+            2 => {
+                let mut head = [0u8; 3];
+                socket.read_exact(&mut head).await?;
+                let count = u16::from_be_bytes([head[1], head[2]]) as usize;
+                let mut encodings = vec![0u8; count * 4];
+                socket.read_exact(&mut encodings).await?;
+            }
+            3 => {
+                let mut rest = [0u8; 9];
+                socket.read_exact(&mut rest).await?;
+                let _ = requests.send(());
+                let mut update = vec![0u8, 0, 0, 1];
+                for value in [0u16, 0, 1, 1] {
+                    update.extend_from_slice(&value.to_be_bytes());
+                }
+                update.extend_from_slice(&0i32.to_be_bytes());
+                update.extend_from_slice(&[1, 2, 3, 0]);
+                socket.write_all(&update).await?;
+            }
+            other => panic!("unexpected client message type {other}"),
+        }
+    }
+}
+
+/// The next update is requested as soon as one has arrived, not on a fixed
+/// 30 Hz timer: against a server that answers at once, the client asks far
+/// more often than 30 times a second.
+#[tokio::test]
+async fn vnc_requests_the_next_update_as_soon_as_one_arrives() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (request_tx, mut requests) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let _ = serve_every_request(socket, request_tx).await;
+    });
+
+    let (event_tx, mut events) = mpsc::unbounded_channel();
+    let sink: EventSink = Arc::new(move |event| {
+        let _ = event_tx.send(event);
+    });
+    let handle = spawn(
+        ConnectOptions {
+            protocol: RemoteProtocol::Vnc,
+            host: "127.0.0.1".into(),
+            port,
+            username: None,
+            password: None,
+            domain: None,
+            width: 800,
+            height: 600,
+        },
+        sink,
+    );
+    assert!(matches!(
+        next(&mut events).await,
+        RemoteEvent::Connected { .. }
+    ));
+    next(&mut requests).await;
+
+    let window = Duration::from_secs(1);
+    let start = tokio::time::Instant::now();
+    let mut count = 0u32;
+    while let Ok(Some(())) = tokio::time::timeout_at(start + window, requests.recv()).await {
+        count += 1;
+    }
+    // A 33 ms timer alone would give about 30. Each round here takes the
+    // 4 ms quiet period plus a loopback round trip, so well over 60 even on
+    // a loaded CI runner.
+    assert!(count > 60, "only {count} update requests in {window:?}");
+
+    handle.close();
 }
