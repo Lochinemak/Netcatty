@@ -147,7 +147,9 @@ click (`RunEvent::Reopen`) with the main window gone recreates it.
 
 `AppPaths::resolve` (netcatty-store): `NETCATTY_PORTABLE_DATA_DIR`, else on
 Windows release builds a `data` directory beside the executable (or beside
-`PORTABLE_EXECUTABLE_DIR`) — Electron `portableData.cjs`.
+`PORTABLE_EXECUTABLE_DIR`) — Electron `portableData.cjs`. The Windows
+portable ZIP built by `build-tauri.yml` ships that empty `data` directory, and
+the updater reports it as unsupported (manual download, see ipc-update.md).
 
 ## Not ported
 
