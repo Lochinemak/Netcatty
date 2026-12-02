@@ -306,7 +306,7 @@ const SYNCABLE_TERMINAL_KEYS = [
   'inlineImagesEnabled', 'inlineImageKittyEnabled', 'inlineImageSixelEnabled', 'inlineImageIipEnabled',
   'autocompleteEnabled', 'autocompleteGhostText', 'autocompletePopupMenu',
   'autocompleteDebounceMs', 'autocompleteMinChars', 'autocompleteMaxSuggestions',
-  'autocompleteHistoryScope',
+  'autocompleteHistoryScope', 'autocompleteShowSnippets',
 ] as const;
 
 export const SYNCABLE_SETTING_STORAGE_KEYS = [
