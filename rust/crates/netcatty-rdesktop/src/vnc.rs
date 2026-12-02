@@ -271,6 +271,8 @@ fn vnc_error(err: VncError) -> CoreError {
             CoreError::auth("VNC authentication failed: wrong or missing password")
         }
         VncError::ClientNotRunning => CoreError::network("the VNC server closed the connection"),
+        // Already says what the server sent and why it cannot be shown.
+        VncError::Unsupported(message) => CoreError::network(message),
         other => CoreError::network(format!("VNC error: {other}")),
     }
 }

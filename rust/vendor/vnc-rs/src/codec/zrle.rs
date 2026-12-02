@@ -235,7 +235,9 @@ impl Decoder {
                     }
                     (x, y) => {
                         error!("ZRLE subencoding error {:?}", (x, y));
-                        return Err(VncError::InvalidImageData);
+                        return Err(VncError::Unsupported(format!(
+                            "the VNC server sent a ZRLE tile with an invalid subencoding (rle {x}, palette {y})"
+                        )));
                     }
                 }
                 output_func(VncEvent::RawImage(

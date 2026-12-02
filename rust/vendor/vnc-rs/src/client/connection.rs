@@ -502,7 +502,10 @@ where
                 for _ in 0..rect_num {
                     let rect = ImageRect::read(stream).await?;
                     if rect.encoding != VncEncoding::Raw && !encodings.contains(&rect.encoding) {
-                        return Err(VncError::InvalidImageData);
+                        return Err(VncError::Unsupported(format!(
+                            "the VNC server sent a {:?} rectangle, an encoding the client did not ask for",
+                            rect.encoding
+                        )));
                     }
                     if !matches!(
                         rect.encoding,

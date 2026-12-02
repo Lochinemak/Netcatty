@@ -140,6 +140,9 @@ Implemented in Rust:
     Decoded tiles go into a framebuffer the engine keeps; an update is sent to
     the renderer in a few coalesced rectangles once it has arrived (a 4 ms
     pause, or 40 ms at most), not one channel message per 64×64 ZRLE tile.
+    `vnc-rs` is vendored in `vendor/vnc-rs` with raised desktop size limits
+    (upstream refused anything above 3840×2160) and descriptive protocol
+    errors; see its `PATCHES.md`.
   * RDP: TLS + NLA (CredSSP with NTLM) logon with user name, password and
     optional domain; keyboard (scancodes, Unicode fallback), mouse and wheel.
     Graphics arrive through the Graphics Pipeline (MS-RDPEGFX 8.0–10.7:

@@ -37,7 +37,9 @@ impl VncEncoding {
             -223 => Ok(Self::DesktopSizePseudo),
             -224 => Ok(Self::LastRectPseudo),
             -308 => Ok(Self::ExtendedDesktopSizePseudo),
-            _ => Err(VncError::InvalidImageData),
+            other => Err(VncError::Unsupported(format!(
+                "the VNC server sent a rectangle in encoding {other}, which this client does not support"
+            ))),
         }
     }
 }

@@ -25,6 +25,10 @@ pub enum VncError {
     IoError(#[from] std::io::Error),
     #[error("VNC Error with message: {0}")]
     General(String),
+    /// The server sent something this client cannot handle; the message says
+    /// what. (Netcatty patch: `InvalidImageData` alone left nothing to go on.)
+    #[error("{0}")]
+    Unsupported(String),
 }
 
 impl<T> From<tokio::sync::mpsc::error::SendError<T>> for VncError {

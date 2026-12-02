@@ -1,8 +1,12 @@
 use crate::{Rect, VncError};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-pub(crate) const MAX_PIXELS: usize = 8_294_400;
-pub(crate) const MAX_DIMENSION: u16 = 8192;
+// Netcatty patch: upstream allowed 8192 per side and 3840×2160 pixels in all,
+// which rejects any desktop above 4K: a 5K or 6K display, a HiDPI "more space"
+// mode, or several displays side by side (the server shares them as one
+// framebuffer). 64 Mi pixels is a 256 MiB RGBA framebuffer.
+pub(crate) const MAX_PIXELS: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_DIMENSION: u16 = 16384;
 pub(crate) const MAX_COMPRESSED: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_TEXT: usize = 1024 * 1024;
 pub(crate) const MAX_NAME: usize = 4096;
@@ -14,17 +18,23 @@ pub(crate) fn dimensions(width: u16, height: u16) -> Result<(), VncError> {
         || height > MAX_DIMENSION
         || usize::from(width) * usize::from(height) > MAX_PIXELS
     {
-        return Err(VncError::InvalidImageData);
+        return Err(VncError::Unsupported(format!(
+            "the VNC server reported a {width}×{height} desktop; at most {MAX_DIMENSION} pixels per side and {MAX_PIXELS} in all are supported"
+        )));
     }
     Ok(())
 }
 
 pub(crate) fn rectangle(rect: &Rect, screen: (u16, u16)) -> Result<(), VncError> {
-    dimensions(rect.width, rect.height)?;
-    if u32::from(rect.x) + u32::from(rect.width) > u32::from(screen.0)
+    if rect.width == 0
+        || rect.height == 0
+        || u32::from(rect.x) + u32::from(rect.width) > u32::from(screen.0)
         || u32::from(rect.y) + u32::from(rect.height) > u32::from(screen.1)
     {
-        return Err(VncError::InvalidImageData);
+        return Err(VncError::Unsupported(format!(
+            "the VNC server sent a {}×{} rectangle at ({}, {}), outside its {}×{} desktop",
+            rect.width, rect.height, rect.x, rect.y, screen.0, screen.1
+        )));
     }
     Ok(())
 }

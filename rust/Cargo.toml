@@ -31,6 +31,8 @@ members = [
   "crates/netcatty-plugins",
   "apps/netcatty-desktop",
 ]
+# Patched third-party crates (see `[patch.crates-io]`); not workspace members.
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -123,3 +125,8 @@ lto = "thin"
 codegen-units = 1
 strip = true
 opt-level = 3
+
+[patch.crates-io]
+# Raised desktop size limits and descriptive protocol errors; see
+# vendor/vnc-rs/PATCHES.md.
+vnc-rs = { path = "vendor/vnc-rs" }

@@ -23,6 +23,11 @@ enum Seen {
 
 /// RFB 3.8 handshake without authentication, up to and including ServerInit.
 async fn handshake(socket: &mut TcpStream) -> std::io::Result<()> {
+    handshake_sized(socket, WIDTH, HEIGHT).await
+}
+
+/// [`handshake`] announcing a `width`×`height` desktop.
+async fn handshake_sized(socket: &mut TcpStream, width: u16, height: u16) -> std::io::Result<()> {
     socket.write_all(b"RFB 003.008\n").await?;
     let mut version = [0u8; 12];
     socket.read_exact(&mut version).await?;
@@ -39,8 +44,8 @@ async fn handshake(socket: &mut TcpStream) -> std::io::Result<()> {
 
     // ServerInit: size, a 32bpp true-colour pixel format, desktop name.
     let mut init = Vec::new();
-    init.extend_from_slice(&WIDTH.to_be_bytes());
-    init.extend_from_slice(&HEIGHT.to_be_bytes());
+    init.extend_from_slice(&width.to_be_bytes());
+    init.extend_from_slice(&height.to_be_bytes());
     init.extend_from_slice(&[32, 24, 0, 1]);
     for max in [255u16, 255, 255] {
         init.extend_from_slice(&max.to_be_bytes());
@@ -342,4 +347,111 @@ async fn vnc_requests_the_next_update_as_soon_as_one_arrives() {
     assert!(count > 60, "only {count} update requests in {window:?}");
 
     handle.close();
+}
+
+fn connect_to(
+    port: u16,
+) -> (
+    netcatty_rdesktop::RemoteDesktopHandle,
+    mpsc::UnboundedReceiver<RemoteEvent>,
+) {
+    let (event_tx, events) = mpsc::unbounded_channel();
+    let sink: EventSink = Arc::new(move |event| {
+        let _ = event_tx.send(event);
+    });
+    let handle = spawn(
+        ConnectOptions {
+            protocol: RemoteProtocol::Vnc,
+            host: "127.0.0.1".into(),
+            port,
+            username: None,
+            password: None,
+            domain: None,
+            width: 800,
+            height: 600,
+        },
+        sink,
+    );
+    (handle, events)
+}
+
+/// Skips client messages until a FramebufferUpdateRequest has been read.
+async fn wait_for_update_request(socket: &mut TcpStream) -> std::io::Result<()> {
+    loop {
+        let mut kind = [0u8; 1];
+        socket.read_exact(&mut kind).await?;
+        let skip = match kind[0] {
+            0 => 19,
+            2 => {
+                let mut head = [0u8; 3];
+                socket.read_exact(&mut head).await?;
+                u16::from_be_bytes([head[1], head[2]]) as usize * 4
+            }
+            3 => {
+                let mut rest = [0u8; 9];
+                return socket.read_exact(&mut rest).await.map(|_| ());
+            }
+            other => panic!("unexpected client message type {other}"),
+        };
+        let mut rest = vec![0u8; skip];
+        socket.read_exact(&mut rest).await?;
+    }
+}
+
+/// A desktop above 4K (a 5K display, a HiDPI "more space" mode, two
+/// displays) used to be refused during the handshake.
+#[tokio::test]
+async fn a_desktop_larger_than_4k_connects() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        handshake_sized(&mut socket, 5120, 2880).await.unwrap();
+        // Hold the connection open; the client closes it.
+        let mut sink = Vec::new();
+        let _ = socket.read_to_end(&mut sink).await;
+    });
+
+    let (handle, mut events) = connect_to(port);
+    assert_eq!(
+        next(&mut events).await,
+        RemoteEvent::Connected {
+            width: 5120,
+            height: 2880
+        }
+    );
+    handle.close();
+}
+
+/// A rectangle in an encoding the client cannot decode ends the session with
+/// an error that names the encoding.
+#[tokio::test]
+async fn an_unknown_encoding_is_named_in_the_error() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        handshake(&mut socket).await.unwrap();
+        wait_for_update_request(&mut socket).await.unwrap();
+        let mut update = vec![0u8, 0, 0, 1];
+        for value in [0u16, 0, 1, 1] {
+            update.extend_from_slice(&value.to_be_bytes());
+        }
+        update.extend_from_slice(&1100i32.to_be_bytes());
+        socket.write_all(&update).await.unwrap();
+        let mut sink = Vec::new();
+        let _ = socket.read_to_end(&mut sink).await;
+    });
+
+    let (_handle, mut events) = connect_to(port);
+    loop {
+        match next(&mut events).await {
+            RemoteEvent::Closed { error } => {
+                let error = error.expect("an error");
+                assert!(error.contains("encoding 1100"), "{error}");
+                break;
+            }
+            _ => continue,
+        }
+    }
 }
