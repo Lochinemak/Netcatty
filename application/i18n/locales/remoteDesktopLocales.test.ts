@@ -43,6 +43,7 @@ const keys = [
   'remoteDesktop.stats.buffer',
   'remoteDesktop.stats.framesOut',
   'remoteDesktop.stats.send',
+  'remoteDesktop.stats.decode',
   'remoteDesktop.stats.channel',
   'remoteDesktop.stats.framesIn',
   'remoteDesktop.stats.paint',

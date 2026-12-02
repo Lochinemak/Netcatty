@@ -1174,20 +1174,26 @@ pub struct RemoteDesktopStats {
     pub interval_ms: u32,
     /// Bytes received from the server.
     pub bytes_in: u64,
-    /// Rectangles decoded (a ZRLE update arrives as 64×64 tiles).
+    /// Rectangles decoded (a ZRLE update arrives as 64×64 tiles; for RDP,
+    /// the regions each processed PDU changed).
     pub rects: u32,
     /// Updates shown: batches of rectangles sent to the renderer together.
     pub updates: u32,
-    /// Framebuffer update requests sent to the server.
+    /// Framebuffer update requests sent to the server (VNC; an RDP server
+    /// pushes updates unasked, so this stays 0).
     pub requests: u32,
     /// Frame messages sent to the renderer, and their pixels.
     pub frames_out: u32,
     pub pixels_out: u64,
     /// Summed wait of each shown update from its first decoded rectangle to
-    /// being sent, in microseconds.
+    /// being sent, in microseconds (VNC; RDP sends each update as soon as it
+    /// is decoded, so this stays 0).
     pub buffer_us: u64,
     /// Time spent copying and sending frames to the renderer, microseconds.
     pub send_us: u64,
+    /// Time spent decoding server updates, microseconds (RDP; VNC decodes on
+    /// `vnc-rs`'s own task, where it cannot be measured, so this stays 0).
+    pub decode_us: u64,
     /// Wall clock when the message was sent (Unix milliseconds): the renderer
     /// compares it with its own clock to see how far the channel lags.
     pub sent_at: u64,
@@ -1291,10 +1297,11 @@ mod remote_desktop_tests {
                 pixels_out: 7,
                 buffer_us: 8,
                 send_us: 9,
+                decode_us: 11,
                 sent_at: 10,
             }))
             .unwrap(),
-            r#"{"type":"stats","intervalMs":1000,"bytesIn":2,"rects":3,"updates":4,"requests":5,"framesOut":6,"pixelsOut":7,"bufferUs":8,"sendUs":9,"sentAt":10}"#
+            r#"{"type":"stats","intervalMs":1000,"bytesIn":2,"rects":3,"updates":4,"requests":5,"framesOut":6,"pixelsOut":7,"bufferUs":8,"sendUs":9,"decodeUs":11,"sentAt":10}"#
         );
         assert_eq!(
             serde_json::to_string(&RemoteDesktopControlEvent::Closed {

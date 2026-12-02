@@ -20,8 +20,11 @@ pub mod vnc;
 use netcatty_core::{CoreError, CoreResult};
 use std::fmt;
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 /// Smallest and largest desktop size requested from a server. RDP servers
@@ -135,6 +138,24 @@ pub struct SessionStats {
     pub pixels_out: u64,
     pub buffer_us: u64,
     pub send_us: u64,
+    pub decode_us: u64,
+}
+
+/// How often a session reports its [`SessionStats`].
+pub(crate) const STATS_INTERVAL: Duration = Duration::from_secs(1);
+
+impl SessionStats {
+    /// Take the counters gathered since `*since`, filling in the interval and
+    /// the bytes read (from the connection's byte counter, which is reset),
+    /// and start the next interval now.
+    pub(crate) fn take(&mut self, since: &mut Instant, bytes_in: &AtomicU64) -> SessionStats {
+        let now = Instant::now();
+        let mut stats = std::mem::take(self);
+        stats.interval_ms = now.duration_since(*since).as_millis() as u32;
+        stats.bytes_in = bytes_in.swap(0, Ordering::Relaxed);
+        *since = now;
+        stats
+    }
 }
 
 /// What the renderer tells the backend.
@@ -300,6 +321,28 @@ mod tests {
         assert_eq!(clamp_desktop_size(0), MIN_DESKTOP_SIZE);
         assert_eq!(clamp_desktop_size(1280), 1280);
         assert_eq!(clamp_desktop_size(u16::MAX), MAX_DESKTOP_SIZE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn taking_stats_reports_the_interval_and_starts_a_new_one() {
+        let bytes_in = AtomicU64::new(0);
+        let mut since = Instant::now();
+        let mut stats = SessionStats {
+            updates: 3,
+            decode_us: 40,
+            ..SessionStats::default()
+        };
+        bytes_in.fetch_add(1500, Ordering::Relaxed);
+        tokio::time::advance(Duration::from_millis(1250)).await;
+
+        let taken = stats.take(&mut since, &bytes_in);
+        assert_eq!(taken.interval_ms, 1250);
+        assert_eq!(taken.bytes_in, 1500);
+        assert_eq!((taken.updates, taken.decode_us), (3, 40));
+        // Everything starts again from zero, now.
+        assert_eq!(stats, SessionStats::default());
+        assert_eq!(bytes_in.load(Ordering::Relaxed), 0);
+        assert_eq!(since, Instant::now());
     }
 
     #[test]

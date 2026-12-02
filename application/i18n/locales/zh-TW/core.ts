@@ -865,6 +865,7 @@ Vaults 分頁維持扁平，不使用這塊背景。
   'remoteDesktop.stats.buffer': '合幀等待',
   'remoteDesktop.stats.framesOut': '送往介面',
   'remoteDesktop.stats.send': '傳送耗時',
+  'remoteDesktop.stats.decode': '解碼耗時',
   'remoteDesktop.stats.channel': '通道延遲',
   'remoteDesktop.stats.framesIn': '繪製幀',
   'remoteDesktop.stats.paint': '繪製耗時',

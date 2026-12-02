@@ -96,6 +96,7 @@ pub(crate) fn encode_event(event: RemoteEvent) -> InvokeResponseBody {
             pixels_out: stats.pixels_out,
             buffer_us: stats.buffer_us,
             send_us: stats.send_us,
+            decode_us: stats.decode_us,
             sent_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |elapsed| elapsed.as_millis() as u64),

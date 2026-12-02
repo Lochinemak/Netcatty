@@ -528,7 +528,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = ({
             data-remote-desktop-stats="true"
           >
             {statsView ? (
-              <StatsLines view={statsView} t={t} />
+              <StatsLines view={statsView} protocol={protocol} t={t} />
             ) : (
               <span>{t('remoteDesktop.stats.waiting')}</span>
             )}
@@ -559,16 +559,28 @@ RemoteDesktopPane.displayName = 'RemoteDesktopPane';
 
 const StatsLines: React.FC<{
   view: StatsView;
+  protocol: RemoteDesktopProtocol;
   t: ReturnType<typeof useI18n>['t'];
-}> = ({ view, t }) => {
+}> = ({ view, protocol, t }) => {
   const { summary } = view;
+  // A VNC client asks for each update and batches what arrives; an RDP server
+  // pushes updates that are shown as soon as they are decoded, and decoding
+  // (H.264, RemoteFX) is where an RDP session spends its time.
+  const protocolRows: Array<[string, string]> = protocol === 'rdp'
+    ? [
+      [t('remoteDesktop.stats.tiles'), `${formatRate(summary.rectsPerSec)}/s`],
+      [t('remoteDesktop.stats.decode'), `${formatRate(summary.decodeMsPerSec, 1)} ms/s`],
+    ]
+    : [
+      [t('remoteDesktop.stats.requests'), `${formatRate(summary.requestsPerSec)}/s`],
+      [t('remoteDesktop.stats.tiles'), `${formatRate(summary.rectsPerSec)}/s`],
+      [t('remoteDesktop.stats.buffer'), `${formatRate(summary.bufferMs, 1)} ms`],
+    ];
   const rows: Array<[string, string]> = [
     [t('remoteDesktop.stats.desktop'), `${view.width}×${view.height}`],
     [t('remoteDesktop.stats.network'), `${formatRate(summary.networkMBps, 2)} MB/s`],
     [t('remoteDesktop.stats.updates'), `${formatRate(summary.updatesPerSec)}/s`],
-    [t('remoteDesktop.stats.requests'), `${formatRate(summary.requestsPerSec)}/s`],
-    [t('remoteDesktop.stats.tiles'), `${formatRate(summary.rectsPerSec)}/s`],
-    [t('remoteDesktop.stats.buffer'), `${formatRate(summary.bufferMs, 1)} ms`],
+    ...protocolRows,
     [
       t('remoteDesktop.stats.framesOut'),
       `${formatRate(summary.framesOutPerSec)}/s · ${formatRate(summary.outMBps, 1)} MB/s`,

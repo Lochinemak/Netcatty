@@ -135,8 +135,12 @@ in order, on the `tauri::ipc::Channel` passed as `onEvent`:
 
 * **JSON messages** — `RemoteDesktopControlEvent`, tagged by `type`:
   `connected { width, height }`, `resize { width, height }` (reallocate the
-  canvas; a repaint follows), `clipboard { text }`, `bell`, and
-  `closed { error? }`. `closed` is sent exactly once and is always the last
+  canvas; a repaint follows), `clipboard { text }`, `bell`,
+  `stats { intervalMs, bytesIn, rects, updates, requests, framesOut,
+  pixelsOut, bufferUs, sendUs, decodeUs, sentAt }` (performance counters over
+  the last `intervalMs`, about once a second while connected, for the stats
+  overlay; `requests` and `bufferUs` are VNC only, `decodeUs` RDP only, the
+  others 0 where they do not apply), and `closed { error? }`. `closed` is sent exactly once and is always the last
   message; `error` is absent for a deliberate close and carries the reason for
   a failed connect or a dropped session.
 * **Binary messages** (`ArrayBuffer`), first byte is the tag, integers are

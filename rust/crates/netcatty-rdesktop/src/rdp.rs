@@ -7,8 +7,11 @@
 //! Display Control virtual channel (MS-RDPEDISP). Not implemented:
 //! Kerberos, clipboard, audio and drive redirection.
 
-use crate::net::{connect_tcp, with_handshake_timeout};
-use crate::{clamp_desktop_size, ConnectOptions, EventSink, RemoteEvent, RemoteInput};
+use crate::net::{connect_tcp, with_handshake_timeout, CountingStream};
+use crate::{
+    clamp_desktop_size, ConnectOptions, EventSink, RemoteEvent, RemoteInput, SessionStats,
+    STATS_INTERVAL,
+};
 use ironrdp_connector::connection_activation::ConnectionActivationState;
 use ironrdp_connector::sspi::generator::NetworkRequest;
 use ironrdp_connector::{
@@ -37,10 +40,13 @@ use ironrdp_tokio::{
     single_sequence_step_read, split_tokio_framed, FramedWrite, NetworkClient, TokioFramed,
 };
 use netcatty_core::{CoreError, CoreResult};
+use std::sync::atomic::AtomicU64;
+use std::sync::Arc;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::time::Instant;
 
-type TlsFramed = TokioFramed<ironrdp_tls::TlsStream<TcpStream>>;
+type TlsFramed = TokioFramed<ironrdp_tls::TlsStream<CountingStream<TcpStream>>>;
 
 /// Desktop scale the server is told to use, in percent.
 ///
@@ -60,8 +66,11 @@ pub(crate) async fn run(
     inputs: &mut UnboundedReceiver<RemoteInput>,
     sink: &EventSink,
 ) -> CoreResult<()> {
-    let (connection, framed) = with_handshake_timeout("RDP", connect(options)).await?;
-    session(connection, framed, inputs, sink).await
+    // Bytes read off the socket, before TLS, for the session statistics.
+    let bytes_in = Arc::new(AtomicU64::new(0));
+    let (connection, framed) =
+        with_handshake_timeout("RDP", connect(options, bytes_in.clone())).await?;
+    session(connection, framed, inputs, sink, &bytes_in).await
 }
 
 /// Make sure rustls has a process-level crypto provider before the TLS
@@ -172,11 +181,15 @@ fn platform() -> MajorPlatformType {
     }
 }
 
-async fn connect(options: &ConnectOptions) -> CoreResult<(ConnectionResult, TlsFramed)> {
+async fn connect(
+    options: &ConnectOptions,
+    bytes_in: Arc<AtomicU64>,
+) -> CoreResult<(ConnectionResult, TlsFramed)> {
     let tcp = connect_tcp(&options.host, options.port).await?;
     let client_addr = tcp
         .local_addr()
         .map_err(|err| CoreError::network(format!("cannot read local address: {err}")))?;
+    let tcp = CountingStream::new(tcp, bytes_in);
 
     let mut framed = TokioFramed::new(tcp);
     // DRDYNVC carries two dynamic channels: Display Control, through which
@@ -236,6 +249,7 @@ async fn session(
     framed: TlsFramed,
     inputs: &mut UnboundedReceiver<RemoteInput>,
     sink: &EventSink,
+    bytes_in: &AtomicU64,
 ) -> CoreResult<()> {
     let (mut reader, mut writer) = split_tokio_framed(framed);
     let activation_factory = connection.activation_factory;
@@ -267,22 +281,30 @@ async fn session(
     let mut input_db = Database::new();
     let mut buttons = 0u8;
     let mut resize = ResizeRequest::new(image.width(), image.height());
+    // Counters since the last `Stats` event. An RDP server pushes updates
+    // unasked and each is sent as soon as it is decoded, so `requests` and
+    // `buffer_us` stay 0.
+    let mut stats = SessionStats::default();
+    let mut stats_since = Instant::now();
 
     loop {
         let outputs = tokio::select! {
             frame = reader.read_pdu() => {
                 let (action, payload) = frame
                     .map_err(|err| CoreError::network(format!("RDP connection lost: {err}")))?;
-                stage
+                let start = Instant::now();
+                let outputs = stage
                     .process(&mut image, action, &payload, reader.last_read_at())
-                    .map_err(session_error)?
+                    .map_err(session_error)?;
+                stats.decode_us += start.elapsed().as_micros() as u64;
+                outputs
             }
             input = inputs.recv() => {
                 let Some(input) = input else { return Ok(()) };
                 let events = match input {
                     // Repaint from the local framebuffer copy.
                     RemoteInput::Refresh => {
-                        emit_full_frame(&image, sink);
+                        emit_regions(&image, full_region(&image), sink, &mut stats);
                         continue;
                     }
                     RemoteInput::Resize { width, height } => {
@@ -295,6 +317,10 @@ async fn session(
                 stage
                     .process_fastpath_input(&mut image, &events)
                     .map_err(session_error)?
+            }
+            _ = tokio::time::sleep_until(stats_since + STATS_INTERVAL) => {
+                sink(RemoteEvent::Stats(stats.take(&mut stats_since, bytes_in)));
+                continue;
             }
         };
 
@@ -324,9 +350,10 @@ async fn session(
                             height: size.1,
                         });
                     }
-                    for region in coalesce_regions(regions, &union) {
-                        emit_region(&image, &region, sink);
-                    }
+                    // An empty list means "the union", one region.
+                    stats.rects += regions.len().max(1) as u32;
+                    stats.updates += 1;
+                    emit_regions(&image, coalesce_regions(regions, &union), sink, &mut stats);
                 }
                 ActiveStageOutput::Terminate(reason) => {
                     tracing::info!(%reason, "RDP session terminated by the server");
@@ -693,41 +720,54 @@ fn keysym_to_char(keysym: u32) -> Option<char> {
     char::from_u32(code).filter(|c| !c.is_control())
 }
 
-fn emit_full_frame(image: &DecodedImage, sink: &EventSink) {
+/// The whole image, or `None` while it is empty.
+fn full_region(image: &DecodedImage) -> Option<InclusiveRectangle> {
     let (width, height) = (image.width(), image.height());
-    if width == 0 || height == 0 {
-        return;
-    }
-    emit_region(
-        image,
-        &InclusiveRectangle {
-            left: 0,
-            top: 0,
-            right: width - 1,
-            bottom: height - 1,
-        },
-        sink,
-    );
+    (width > 0 && height > 0).then(|| InclusiveRectangle {
+        left: 0,
+        top: 0,
+        right: width - 1,
+        bottom: height - 1,
+    })
 }
 
-/// Send the pixels of `region` (inclusive bounds) as one frame event.
-fn emit_region(image: &DecodedImage, region: &InclusiveRectangle, sink: &EventSink) {
-    if let Some((x, y, width, height, rgba)) = copy_region(
+/// Send `regions` to the renderer, one frame event each, and count the
+/// frames, their pixels and the time it took in `stats`.
+fn emit_regions(
+    image: &DecodedImage,
+    regions: impl IntoIterator<Item = InclusiveRectangle>,
+    sink: &EventSink,
+    stats: &mut SessionStats,
+) {
+    let start = Instant::now();
+    for region in regions {
+        if let Some(pixels) = emit_region(image, &region, sink) {
+            stats.frames_out += 1;
+            stats.pixels_out += pixels;
+        }
+    }
+    stats.send_us += start.elapsed().as_micros() as u64;
+}
+
+/// Send the pixels of `region` (inclusive bounds) as one frame event, and
+/// answer how many pixels went out (`None` when nothing did).
+fn emit_region(image: &DecodedImage, region: &InclusiveRectangle, sink: &EventSink) -> Option<u64> {
+    let (x, y, width, height, rgba) = copy_region(
         image.data(),
         image.stride(),
         image.bytes_per_pixel(),
         image.width(),
         image.height(),
         region,
-    ) {
-        sink(RemoteEvent::Frame {
-            x,
-            y,
-            width,
-            height,
-            rgba,
-        });
-    }
+    )?;
+    sink(RemoteEvent::Frame {
+        x,
+        y,
+        width,
+        height,
+        rgba,
+    });
+    Some(u64::from(width) * u64::from(height))
 }
 
 /// Copy an inclusive rectangle out of a framebuffer into a tightly packed
@@ -806,6 +846,39 @@ mod tests {
         assert_eq!(
             rgba,
             vec![1, 1, 7, 255, 2, 1, 7, 255, 1, 2, 7, 255, 2, 2, 7, 255]
+        );
+    }
+
+    #[test]
+    fn emitted_regions_are_counted_in_the_stats() {
+        use std::sync::Mutex;
+
+        let image = DecodedImage::new(PixelFormat::RgbA32, 8, 4);
+        let frames = Arc::new(Mutex::new(Vec::new()));
+        let sink_frames = frames.clone();
+        let sink: EventSink = Arc::new(move |event| {
+            if let RemoteEvent::Frame { width, height, .. } = event {
+                sink_frames.lock().unwrap().push((width, height));
+            }
+        });
+        let mut stats = SessionStats::default();
+
+        // A full repaint, then a region that runs off the image and one
+        // entirely outside it (clipped away, so not sent or counted).
+        emit_regions(&image, full_region(&image), &sink, &mut stats);
+        emit_regions(
+            &image,
+            [rect(6, 2, 20, 20), rect(30, 30, 31, 31)],
+            &sink,
+            &mut stats,
+        );
+
+        assert_eq!(*frames.lock().unwrap(), vec![(8, 4), (2, 2)]);
+        assert_eq!(stats.frames_out, 2);
+        assert_eq!(stats.pixels_out, 32 + 4);
+        assert_eq!(
+            full_region(&DecodedImage::new(PixelFormat::RgbA32, 0, 0)),
+            None
         );
     }
 

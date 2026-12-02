@@ -2,9 +2,9 @@
 
 use crate::framebuffer::{Framebuffer, Region};
 use crate::net::{connect_tcp, with_handshake_timeout, CountingStream};
-use crate::{ConnectOptions, EventSink, RemoteEvent, RemoteInput, SessionStats};
+use crate::{ConnectOptions, EventSink, RemoteEvent, RemoteInput, SessionStats, STATS_INTERVAL};
 use netcatty_core::{CoreError, CoreResult};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -24,8 +24,6 @@ const FLUSH_QUIET: Duration = Duration::from_millis(4);
 /// Longest a decoded rectangle waits to be shown while an update keeps
 /// arriving (a large update over a slow link).
 const FLUSH_MAX_DELAY: Duration = Duration::from_millis(40);
-/// How often performance counters are reported to the renderer.
-const STATS_INTERVAL: Duration = Duration::from_secs(1);
 
 // Pointer button mask bits of the RFB PointerEvent message.
 const WHEEL_UP: u8 = 1 << 3;
@@ -112,12 +110,7 @@ async fn pump(
                 request_update(client, &mut next_refresh, &mut screen.stats).await?;
             }
             _ = tokio::time::sleep_until(stats_since + STATS_INTERVAL), if connected => {
-                let now = Instant::now();
-                let mut stats = std::mem::take(&mut screen.stats);
-                stats.interval_ms = now.duration_since(stats_since).as_millis() as u32;
-                stats.bytes_in = bytes_in.swap(0, Ordering::Relaxed);
-                stats_since = now;
-                sink(RemoteEvent::Stats(stats));
+                sink(RemoteEvent::Stats(screen.stats.take(&mut stats_since, bytes_in)));
             }
         }
     }

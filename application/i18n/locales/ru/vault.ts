@@ -138,6 +138,7 @@ export const ruVaultMessages: Messages = {
   'remoteDesktop.stats.buffer': 'Ожидание пакета',
   'remoteDesktop.stats.framesOut': 'Отправлено в окно',
   'remoteDesktop.stats.send': 'Время отправки',
+  'remoteDesktop.stats.decode': 'Время декодирования',
   'remoteDesktop.stats.channel': 'Задержка канала',
   'remoteDesktop.stats.framesIn': 'Отрисовано кадров',
   'remoteDesktop.stats.paint': 'Время отрисовки',

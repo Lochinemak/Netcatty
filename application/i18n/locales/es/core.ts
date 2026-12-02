@@ -1303,6 +1303,7 @@ Resalta el panel dividido enfocado:
   'remoteDesktop.stats.buffer': 'Espera de agrupación',
   'remoteDesktop.stats.framesOut': 'Enviado a la vista',
   'remoteDesktop.stats.send': 'Tiempo de envío',
+  'remoteDesktop.stats.decode': 'Tiempo de decodificación',
   'remoteDesktop.stats.channel': 'Retraso del canal',
   'remoteDesktop.stats.framesIn': 'Fotogramas pintados',
   'remoteDesktop.stats.paint': 'Tiempo de pintado',

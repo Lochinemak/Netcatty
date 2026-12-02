@@ -80,6 +80,7 @@ test('stats become per-second rates over their interval', () => {
       pixelsOut: 262_144,
       bufferUs: 100_000,
       sendUs: 5_000,
+      decodeUs: 20_000,
       sentAt: 10_000,
     },
     { frames: 24, paintMs: 6 },
@@ -94,6 +95,7 @@ test('stats become per-second rates over their interval', () => {
     outMBps: 2,
     bufferMs: 5,
     sendMsPerSec: 10,
+    decodeMsPerSec: 40,
     channelLagMs: 15,
     framesInPerSec: 48,
     paintMsPerSec: 12,
@@ -101,7 +103,7 @@ test('stats become per-second rates over their interval', () => {
 
   // No update yet, and a clock that runs behind the backend's.
   const idle = summarizeRemoteDesktopStats(
-    { intervalMs: 1000, bytesIn: 0, rects: 0, updates: 0, requests: 30, framesOut: 0, pixelsOut: 0, bufferUs: 0, sendUs: 0, sentAt: 50 },
+    { intervalMs: 1000, bytesIn: 0, rects: 0, updates: 0, requests: 30, framesOut: 0, pixelsOut: 0, bufferUs: 0, sendUs: 0, decodeUs: 0, sentAt: 50 },
     { frames: 0, paintMs: 0 },
     40,
   );

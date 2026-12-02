@@ -52,19 +52,25 @@ export interface RemoteDesktopStats {
   intervalMs: number;
   /** Bytes read from the server socket. */
   bytesIn: number;
-  /** Decoded rectangles (ZRLE tiles, copies, raw rectangles). */
+  /** Decoded rectangles (ZRLE tiles, copies, raw rectangles; for RDP the
+   *  regions each server PDU changed). */
   rects: number;
   /** Batches of rectangles sent to the renderer. */
   updates: number;
-  /** Incremental update requests sent to the server. */
+  /** Incremental update requests sent to the server (VNC; always 0 for RDP,
+   *  whose server pushes updates unasked). */
   requests: number;
   /** Binary frame messages sent to the renderer, and their pixels. */
   framesOut: number;
   pixelsOut: number;
-  /** Total time decoded pixels waited to be flushed, in microseconds. */
+  /** Total time decoded pixels waited to be flushed, in microseconds (VNC;
+   *  always 0 for RDP, which sends each update as soon as it is decoded). */
   bufferUs: number;
   /** Total time spent sending frames to the renderer, in microseconds. */
   sendUs: number;
+  /** Total time spent decoding server updates, in microseconds (RDP; VNC
+   *  cannot measure it and sends 0). */
+  decodeUs: number;
   /** When the event left the backend, Unix milliseconds. */
   sentAt: number;
 }
@@ -89,6 +95,8 @@ export interface RemoteDesktopStatsSummary {
   bufferMs: number;
   /** Milliseconds per second spent sending frames to the renderer. */
   sendMsPerSec: number;
+  /** Milliseconds per second spent decoding server updates. */
+  decodeMsPerSec: number;
   /** How late this stats event arrived (queued behind the frames before it). */
   channelLagMs: number;
   framesInPerSec: number;
@@ -114,6 +122,7 @@ export function summarizeRemoteDesktopStats(
     outMBps: perSec(stats.pixelsOut * 4) / MB,
     bufferMs: stats.updates > 0 ? stats.bufferUs / stats.updates / 1000 : 0,
     sendMsPerSec: perSec(stats.sendUs / 1000),
+    decodeMsPerSec: perSec(stats.decodeUs / 1000),
     channelLagMs: Math.max(0, receivedAt - stats.sentAt),
     framesInPerSec: perSec(renderer.frames),
     paintMsPerSec: perSec(renderer.paintMs),

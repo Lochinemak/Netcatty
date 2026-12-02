@@ -865,6 +865,7 @@ Vaults 标签保持扁平，不使用这块背景。
   'remoteDesktop.stats.buffer': '合帧等待',
   'remoteDesktop.stats.framesOut': '送往界面',
   'remoteDesktop.stats.send': '发送耗时',
+  'remoteDesktop.stats.decode': '解码耗时',
   'remoteDesktop.stats.channel': '通道延迟',
   'remoteDesktop.stats.framesIn': '绘制帧',
   'remoteDesktop.stats.paint': '绘制耗时',

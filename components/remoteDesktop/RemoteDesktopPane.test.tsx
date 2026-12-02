@@ -535,6 +535,7 @@ test('the stats toggle shows backend and paint stats once they arrive', async (t
     pixelsOut: 1000,
     bufferUs: 150_000,
     sendUs: 2_000,
+    decodeUs: 0,
     sentAt: Date.now(),
   };
 
@@ -556,4 +557,47 @@ test('the stats toggle shows backend and paint stats once they arrive', async (t
 
   await act(async () => toggle.click());
   assert.equal(overlay(), null);
+});
+
+test('an RDP pane shows decode time instead of the VNC-only request stats', async (t) => {
+  const env = mountEnvironment(t);
+  await act(async () => {
+    env.root.render(
+      <RemoteDesktopPane
+        host={rdpHost}
+        protocol="rdp"
+        sessionId="session-rdp-stats"
+        keys={[]}
+        identities={[]}
+        isVisible
+        isFocused
+        inWorkspace={false}
+      />,
+    );
+  });
+  await act(async () => env.backend.starts[0].emit({ type: 'connected', width: 1920, height: 1080 }));
+  const toggle = env.pane().querySelector('button[aria-label="remoteDesktop.stats.toggle"]') as HTMLButtonElement;
+  await act(async () => toggle.click());
+  await act(async () => env.backend.starts[0].emit({
+    type: 'stats',
+    intervalMs: 1000,
+    bytesIn: 1024 * 1024,
+    rects: 80,
+    updates: 40,
+    requests: 0,
+    framesOut: 60,
+    pixelsOut: 1000,
+    bufferUs: 0,
+    sendUs: 3_000,
+    decodeUs: 12_500,
+    sentAt: Date.now(),
+  }));
+
+  const text = env.pane().querySelector('[data-remote-desktop-stats="true"]')?.textContent ?? '';
+  assert.match(text, /1920×1080/);
+  assert.match(text, /remoteDesktop\.stats\.updates40\/s/);
+  assert.match(text, /remoteDesktop\.stats\.tiles80\/s/);
+  assert.match(text, /remoteDesktop\.stats\.decode12\.5 ms\/s/);
+  assert.doesNotMatch(text, /remoteDesktop\.stats\.requests/);
+  assert.doesNotMatch(text, /remoteDesktop\.stats\.buffer/);
 });

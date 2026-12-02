@@ -1303,6 +1303,7 @@ Highlight the focused split pane:
   'remoteDesktop.stats.buffer': 'Batching wait',
   'remoteDesktop.stats.framesOut': 'Sent to view',
   'remoteDesktop.stats.send': 'Send time',
+  'remoteDesktop.stats.decode': 'Decode time',
   'remoteDesktop.stats.channel': 'Channel delay',
   'remoteDesktop.stats.framesIn': 'Frames painted',
   'remoteDesktop.stats.paint': 'Paint time',
