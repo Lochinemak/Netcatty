@@ -113,11 +113,28 @@ pub enum RemoteEvent {
     /// The remote clipboard changed.
     Clipboard(String),
     Bell,
+    /// Performance counters since the previous `Stats`, about once a second.
+    Stats(SessionStats),
     /// The session ended. Emitted exactly once, always last. `error` is
     /// `None` for a deliberate close.
     Closed {
         error: Option<String>,
     },
+}
+
+/// Performance counters of a session over `interval_ms` (see
+/// `RemoteDesktopStats` in `netcatty-core` for the meaning of each).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionStats {
+    pub interval_ms: u32,
+    pub bytes_in: u64,
+    pub rects: u32,
+    pub updates: u32,
+    pub requests: u32,
+    pub frames_out: u32,
+    pub pixels_out: u64,
+    pub buffer_us: u64,
+    pub send_us: u64,
 }
 
 /// What the renderer tells the backend.

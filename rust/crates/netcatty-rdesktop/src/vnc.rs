@@ -1,9 +1,11 @@
 //! VNC (RFB) sessions on top of `vnc-rs`.
 
 use crate::framebuffer::{Framebuffer, Region};
-use crate::net::{connect_tcp, with_handshake_timeout};
-use crate::{ConnectOptions, EventSink, RemoteEvent, RemoteInput};
+use crate::net::{connect_tcp, with_handshake_timeout, CountingStream};
+use crate::{ConnectOptions, EventSink, RemoteEvent, RemoteInput, SessionStats};
 use netcatty_core::{CoreError, CoreResult};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::Instant;
@@ -22,6 +24,8 @@ const FLUSH_QUIET: Duration = Duration::from_millis(4);
 /// Longest a decoded rectangle waits to be shown while an update keeps
 /// arriving (a large update over a slow link).
 const FLUSH_MAX_DELAY: Duration = Duration::from_millis(40);
+/// How often performance counters are reported to the renderer.
+const STATS_INTERVAL: Duration = Duration::from_secs(1);
 
 // Pointer button mask bits of the RFB PointerEvent message.
 const WHEEL_UP: u8 = 1 << 3;
@@ -36,7 +40,11 @@ pub(crate) async fn run(
     inputs: &mut UnboundedReceiver<RemoteInput>,
     sink: &EventSink,
 ) -> CoreResult<()> {
-    let tcp = connect_tcp(&options.host, options.port).await?;
+    let bytes_in = Arc::new(AtomicU64::new(0));
+    let tcp = CountingStream::new(
+        connect_tcp(&options.host, options.port).await?,
+        bytes_in.clone(),
+    );
     let password = options.password.clone().unwrap_or_default();
 
     let handshake = async {
@@ -59,7 +67,7 @@ pub(crate) async fn run(
     };
     let client = with_handshake_timeout("VNC", handshake).await?;
 
-    let result = pump(&client, inputs, sink).await;
+    let result = pump(&client, inputs, sink, &bytes_in).await;
     let _ = client.close().await;
     result
 }
@@ -68,12 +76,14 @@ async fn pump(
     client: &VncClient,
     inputs: &mut UnboundedReceiver<RemoteInput>,
     sink: &EventSink,
+    bytes_in: &AtomicU64,
 ) -> CoreResult<()> {
     let mut connected = false;
     let mut buttons = 0u8;
     let mut screen = Screen::default();
     // `vnc-rs` sends the first (full) request itself.
     let mut next_refresh = Instant::now() + REFRESH_INTERVAL;
+    let mut stats_since = Instant::now();
 
     loop {
         let flush_at = screen.flush_deadline();
@@ -92,22 +102,35 @@ async fn pump(
                 None => return Ok(()),
             },
             _ = tokio::time::sleep_until(next_refresh) => {
-                request_update(client, &mut next_refresh).await?;
+                request_update(client, &mut next_refresh, &mut screen.stats).await?;
             }
             _ = sleep_until_some(flush_at), if flush_at.is_some() => {
                 screen.flush(sink);
                 // The update is in: ask for the next one now rather than at
                 // the next tick, so a window drag runs at the rate the
                 // server and the link allow instead of 30 fps minus a wait.
-                request_update(client, &mut next_refresh).await?;
+                request_update(client, &mut next_refresh, &mut screen.stats).await?;
+            }
+            _ = tokio::time::sleep_until(stats_since + STATS_INTERVAL), if connected => {
+                let now = Instant::now();
+                let mut stats = std::mem::take(&mut screen.stats);
+                stats.interval_ms = now.duration_since(stats_since).as_millis() as u32;
+                stats.bytes_in = bytes_in.swap(0, Ordering::Relaxed);
+                stats_since = now;
+                sink(RemoteEvent::Stats(stats));
             }
         }
     }
 }
 
-async fn request_update(client: &VncClient, next_refresh: &mut Instant) -> CoreResult<()> {
+async fn request_update(
+    client: &VncClient,
+    next_refresh: &mut Instant,
+    stats: &mut SessionStats,
+) -> CoreResult<()> {
     client.input(X11Event::Refresh).await.map_err(vnc_error)?;
     *next_refresh = Instant::now() + REFRESH_INTERVAL;
+    stats.requests += 1;
     Ok(())
 }
 
@@ -123,10 +146,14 @@ struct Screen {
     framebuffer: Framebuffer,
     first_damage: Option<Instant>,
     last_damage: Option<Instant>,
+    /// Counters since the last `Stats` event (`bytes_in` and `interval_ms`
+    /// are filled in when it is sent).
+    stats: SessionStats,
 }
 
 impl Screen {
     fn damaged(&mut self) {
+        self.stats.rects += 1;
         let now = Instant::now();
         self.first_damage.get_or_insert(now);
         self.last_damage = Some(now);
@@ -138,10 +165,20 @@ impl Screen {
     }
 
     fn flush(&mut self, sink: &EventSink) {
-        self.first_damage = None;
+        let first_damage = self.first_damage.take();
         self.last_damage = None;
-        if self.framebuffer.has_damage() {
-            self.framebuffer.flush(sink);
+        if !self.framebuffer.has_damage() {
+            return;
+        }
+        let start = Instant::now();
+        let (frames, pixels) = self.framebuffer.flush(sink);
+        let stats = &mut self.stats;
+        stats.updates += 1;
+        stats.frames_out += frames;
+        stats.pixels_out += pixels;
+        stats.send_us += start.elapsed().as_micros() as u64;
+        if let Some(first) = first_damage {
+            stats.buffer_us += start.duration_since(first).as_micros() as u64;
         }
     }
 

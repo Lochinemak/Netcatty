@@ -346,6 +346,20 @@ async fn vnc_requests_the_next_update_as_soon_as_one_arrives() {
     // a loaded CI runner.
     assert!(count > 60, "only {count} update requests in {window:?}");
 
+    // About once a second the counters arrive; this period saw traffic.
+    let stats = loop {
+        if let RemoteEvent::Stats(stats) = next(&mut events).await {
+            if stats.updates > 0 {
+                break stats;
+            }
+        }
+    };
+    assert!(stats.interval_ms > 0, "{stats:?}");
+    assert!(stats.bytes_in > 0, "{stats:?}");
+    assert!(stats.rects >= stats.updates, "{stats:?}");
+    assert!(stats.requests > 0, "{stats:?}");
+    assert!(stats.frames_out > 0 && stats.pixels_out > 0, "{stats:?}");
+
     handle.close();
 }
 

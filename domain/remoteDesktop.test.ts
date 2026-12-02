@@ -14,6 +14,7 @@ import {
   resolveRemoteDesktopPort,
   resolveRemoteKeyEvent,
   resolveScancode,
+  summarizeRemoteDesktopStats,
 } from './remoteDesktop';
 
 test('only vnc and rdp are remote desktop protocols', () => {
@@ -61,9 +62,52 @@ test('binary messages decode into frames and copy rects, and malformed ones are 
 test('control events are recognised by their type tag', () => {
   assert.equal(isRemoteDesktopControlEvent({ type: 'connected', width: 1, height: 1 }), true);
   assert.equal(isRemoteDesktopControlEvent({ type: 'closed' }), true);
+  assert.equal(isRemoteDesktopControlEvent({ type: 'stats', intervalMs: 1000 }), true);
   assert.equal(isRemoteDesktopControlEvent({ type: 'frame' }), false);
   assert.equal(isRemoteDesktopControlEvent(null), false);
   assert.equal(isRemoteDesktopControlEvent('closed'), false);
+});
+
+test('stats become per-second rates over their interval', () => {
+  const summary = summarizeRemoteDesktopStats(
+    {
+      intervalMs: 500,
+      bytesIn: 1024 * 1024,
+      rects: 100,
+      updates: 20,
+      requests: 21,
+      framesOut: 25,
+      pixelsOut: 262_144,
+      bufferUs: 100_000,
+      sendUs: 5_000,
+      sentAt: 10_000,
+    },
+    { frames: 24, paintMs: 6 },
+    10_015,
+  );
+  assert.deepEqual(summary, {
+    networkMBps: 2,
+    updatesPerSec: 40,
+    requestsPerSec: 42,
+    rectsPerSec: 200,
+    framesOutPerSec: 50,
+    outMBps: 2,
+    bufferMs: 5,
+    sendMsPerSec: 10,
+    channelLagMs: 15,
+    framesInPerSec: 48,
+    paintMsPerSec: 12,
+  });
+
+  // No update yet, and a clock that runs behind the backend's.
+  const idle = summarizeRemoteDesktopStats(
+    { intervalMs: 1000, bytesIn: 0, rects: 0, updates: 0, requests: 30, framesOut: 0, pixelsOut: 0, bufferUs: 0, sendUs: 0, sentAt: 50 },
+    { frames: 0, paintMs: 0 },
+    40,
+  );
+  assert.equal(idle.bufferMs, 0);
+  assert.equal(idle.channelLagMs, 0);
+  assert.equal(idle.requestsPerSec, 30);
 });
 
 test('DOM button bits are reordered into the remote mask', () => {

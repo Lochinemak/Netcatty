@@ -1,4 +1,4 @@
-import { GripVertical, Monitor, RefreshCcw, X } from 'lucide-react';
+import { Activity, GripVertical, Monitor, RefreshCcw, X } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 import { useI18n } from '../../application/i18n/I18nProvider';
@@ -10,9 +10,11 @@ import {
   mapPointerToRemote,
   resolveRemoteDesktopPort,
   resolveRemoteKeyEvent,
+  summarizeRemoteDesktopStats,
   type RemoteDesktopEvent,
   type RemoteDesktopInputEvent,
   type RemoteDesktopProtocol,
+  type RemoteDesktopStatsSummary,
 } from '../../domain/remoteDesktop';
 import { resolveHostAuth } from '../../domain/sshAuth';
 import { cn } from '../../lib/utils';
@@ -43,6 +45,15 @@ export interface RemoteDesktopPaneProps {
   onCloseSession?: (sessionId: string) => void;
   /** Starts dragging this pane out of / between workspace tabs. */
   onDetachPointerDown?: (event: React.PointerEvent<HTMLElement>) => void;
+}
+
+const formatRate = (value: number, digits = 0) => value.toFixed(digits);
+
+/** The latest performance stats with the desktop size they were taken at. */
+interface StatsView {
+  summary: RemoteDesktopStatsSummary;
+  width: number;
+  height: number;
 }
 
 type ConnectionState =
@@ -92,6 +103,12 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = ({
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const [state, setState] = useState<ConnectionState>({ status: 'connecting' });
   const [attempt, setAttempt] = useState(0);
+  const [showStats, setShowStats] = useState(false);
+  const [statsView, setStatsView] = useState<StatsView | null>(null);
+  const showStatsRef = useRef(showStats);
+  showStatsRef.current = showStats;
+  // Painting measured here since the last backend stats event.
+  const rendererStatsRef = useRef({ frames: 0, paintMs: 0 });
 
   // Backend session id of the current attempt, and its remote desktop size.
   const backendIdRef = useRef<string | null>(null);
@@ -157,17 +174,33 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = ({
       case 'frame': {
         const context = canvas?.getContext('2d');
         if (!context) break;
+        const start = performance.now();
         context.putImageData(new ImageData(event.rgba, event.width, event.height), event.x, event.y);
+        rendererStatsRef.current.frames += 1;
+        rendererStatsRef.current.paintMs += performance.now() - start;
         break;
       }
       case 'copyRect': {
         const context = canvas?.getContext('2d');
         if (!context || !canvas) break;
+        const start = performance.now();
         context.drawImage(
           canvas,
           event.srcX, event.srcY, event.width, event.height,
           event.dstX, event.dstY, event.width, event.height,
         );
+        rendererStatsRef.current.frames += 1;
+        rendererStatsRef.current.paintMs += performance.now() - start;
+        break;
+      }
+      case 'stats': {
+        const renderer = rendererStatsRef.current;
+        rendererStatsRef.current = { frames: 0, paintMs: 0 };
+        if (!showStatsRef.current) break;
+        setStatsView({
+          summary: summarizeRemoteDesktopStats(event, renderer, Date.now()),
+          ...remoteSizeRef.current,
+        });
         break;
       }
       case 'clipboard': {
@@ -202,6 +235,8 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = ({
     setState({ status: 'connecting' });
     onStatusChangeRef.current?.(sessionId, 'connecting');
     remoteSizeRef.current = { width: 0, height: 0 };
+    rendererStatsRef.current = { frames: 0, paintMs: 0 };
+    setStatsView(null);
 
     if (!backend.available()) {
       fail(t('remoteDesktop.error.unsupported'));
@@ -390,6 +425,11 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = ({
   }, [queueInput]);
 
   const handleReconnect = useCallback(() => setAttempt((value) => value + 1), []);
+  const handleToggleStats = useCallback(() => {
+    setShowStats((value) => !value);
+    // Shown again from the next stats event, not from a stale one.
+    setStatsView(null);
+  }, []);
   const handleClose = useCallback(() => onCloseSession?.(sessionId), [onCloseSession, sessionId]);
 
   const title = sessionDisplayName || host.label || host.hostname;
@@ -423,6 +463,17 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = ({
         </span>
         <span className="min-w-0 truncate text-muted-foreground" title={endpoint}>{endpoint}</span>
         <div className="ml-auto flex shrink-0 items-center gap-0.5">
+          <Button
+            variant="ghost"
+            size="icon"
+            className={cn('h-6 w-6', showStats && 'bg-secondary text-primary')}
+            title={t('remoteDesktop.stats.toggle')}
+            aria-label={t('remoteDesktop.stats.toggle')}
+            aria-pressed={showStats}
+            onClick={handleToggleStats}
+          >
+            <Activity size={12} />
+          </Button>
           <Button
             variant="ghost"
             size="icon"
@@ -471,6 +522,18 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = ({
           onBlur={releaseHeldInput}
           onContextMenu={(event) => event.preventDefault()}
         />
+        {showStats && state.status === 'connected' && (
+          <div
+            className="pointer-events-none absolute left-2 top-2 rounded bg-black/75 px-2 py-1.5 font-mono text-[10px] leading-4 text-white/90"
+            data-remote-desktop-stats="true"
+          >
+            {statsView ? (
+              <StatsLines view={statsView} t={t} />
+            ) : (
+              <span>{t('remoteDesktop.stats.waiting')}</span>
+            )}
+          </div>
+        )}
         {state.status !== 'connected' && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-sm text-white/90">
             {state.status === 'connecting' ? (
@@ -493,3 +556,38 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = ({
   );
 };
 RemoteDesktopPane.displayName = 'RemoteDesktopPane';
+
+const StatsLines: React.FC<{
+  view: StatsView;
+  t: ReturnType<typeof useI18n>['t'];
+}> = ({ view, t }) => {
+  const { summary } = view;
+  const rows: Array<[string, string]> = [
+    [t('remoteDesktop.stats.desktop'), `${view.width}×${view.height}`],
+    [t('remoteDesktop.stats.network'), `${formatRate(summary.networkMBps, 2)} MB/s`],
+    [t('remoteDesktop.stats.updates'), `${formatRate(summary.updatesPerSec)}/s`],
+    [t('remoteDesktop.stats.requests'), `${formatRate(summary.requestsPerSec)}/s`],
+    [t('remoteDesktop.stats.tiles'), `${formatRate(summary.rectsPerSec)}/s`],
+    [t('remoteDesktop.stats.buffer'), `${formatRate(summary.bufferMs, 1)} ms`],
+    [
+      t('remoteDesktop.stats.framesOut'),
+      `${formatRate(summary.framesOutPerSec)}/s · ${formatRate(summary.outMBps, 1)} MB/s`,
+    ],
+    [t('remoteDesktop.stats.send'), `${formatRate(summary.sendMsPerSec, 1)} ms/s`],
+    [t('remoteDesktop.stats.channel'), `${formatRate(summary.channelLagMs)} ms`],
+    [t('remoteDesktop.stats.framesIn'), `${formatRate(summary.framesInPerSec)}/s`],
+    [t('remoteDesktop.stats.paint'), `${formatRate(summary.paintMsPerSec, 1)} ms/s`],
+  ];
+  return (
+    <table>
+      <tbody>
+        {rows.map(([label, value]) => (
+          <tr key={label}>
+            <td className="pr-3 text-white/60">{label}</td>
+            <td className="text-right tabular-nums">{value}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+};

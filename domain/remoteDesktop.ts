@@ -41,7 +41,84 @@ export type RemoteDesktopControlEvent =
   | { type: 'resize'; width: number; height: number }
   | { type: 'clipboard'; text: string }
   | { type: 'bell' }
-  | { type: 'closed'; error?: string };
+  | { type: 'closed'; error?: string }
+  | ({ type: 'stats' } & RemoteDesktopStats);
+
+/**
+ * Backend performance counters over the last `intervalMs` (see
+ * `RemoteDesktopStats` in Rust). Sent about once a second while connected.
+ */
+export interface RemoteDesktopStats {
+  intervalMs: number;
+  /** Bytes read from the server socket. */
+  bytesIn: number;
+  /** Decoded rectangles (ZRLE tiles, copies, raw rectangles). */
+  rects: number;
+  /** Batches of rectangles sent to the renderer. */
+  updates: number;
+  /** Incremental update requests sent to the server. */
+  requests: number;
+  /** Binary frame messages sent to the renderer, and their pixels. */
+  framesOut: number;
+  pixelsOut: number;
+  /** Total time decoded pixels waited to be flushed, in microseconds. */
+  bufferUs: number;
+  /** Total time spent sending frames to the renderer, in microseconds. */
+  sendUs: number;
+  /** When the event left the backend, Unix milliseconds. */
+  sentAt: number;
+}
+
+/** What the renderer measured itself over the same interval. */
+export interface RemoteDesktopRendererStats {
+  /** Frame and copy messages painted. */
+  frames: number;
+  /** Time spent painting them, in milliseconds. */
+  paintMs: number;
+}
+
+/** Per-second rates for the stats overlay. */
+export interface RemoteDesktopStatsSummary {
+  networkMBps: number;
+  updatesPerSec: number;
+  requestsPerSec: number;
+  rectsPerSec: number;
+  framesOutPerSec: number;
+  outMBps: number;
+  /** Average time an update waited to be flushed. */
+  bufferMs: number;
+  /** Milliseconds per second spent sending frames to the renderer. */
+  sendMsPerSec: number;
+  /** How late this stats event arrived (queued behind the frames before it). */
+  channelLagMs: number;
+  framesInPerSec: number;
+  /** Milliseconds per second spent painting. */
+  paintMsPerSec: number;
+}
+
+const MB = 1024 * 1024;
+
+export function summarizeRemoteDesktopStats(
+  stats: RemoteDesktopStats,
+  renderer: RemoteDesktopRendererStats,
+  receivedAt: number,
+): RemoteDesktopStatsSummary {
+  const seconds = Math.max(stats.intervalMs, 1) / 1000;
+  const perSec = (value: number) => value / seconds;
+  return {
+    networkMBps: perSec(stats.bytesIn) / MB,
+    updatesPerSec: perSec(stats.updates),
+    requestsPerSec: perSec(stats.requests),
+    rectsPerSec: perSec(stats.rects),
+    framesOutPerSec: perSec(stats.framesOut),
+    outMBps: perSec(stats.pixelsOut * 4) / MB,
+    bufferMs: stats.updates > 0 ? stats.bufferUs / stats.updates / 1000 : 0,
+    sendMsPerSec: perSec(stats.sendUs / 1000),
+    channelLagMs: Math.max(0, receivedAt - stats.sentAt),
+    framesInPerSec: perSec(renderer.frames),
+    paintMsPerSec: perSec(renderer.paintMs),
+  };
+}
 
 export type RemoteDesktopFrameMessage =
   | { type: 'frame'; x: number; y: number; width: number; height: number; rgba: Uint8ClampedArray<ArrayBuffer> }
@@ -101,7 +178,8 @@ export function decodeRemoteDesktopBinaryMessage(buffer: ArrayBuffer): RemoteDes
 export function isRemoteDesktopControlEvent(value: unknown): value is RemoteDesktopControlEvent {
   if (!value || typeof value !== 'object') return false;
   const type = (value as { type?: unknown }).type;
-  return type === 'connected' || type === 'resize' || type === 'clipboard' || type === 'bell' || type === 'closed';
+  return type === 'connected' || type === 'resize' || type === 'clipboard' || type === 'bell' || type === 'closed'
+    || type === 'stats';
 }
 
 // ---------------------------------------------------------------------------

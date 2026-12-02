@@ -151,9 +151,13 @@ impl Framebuffer {
         });
     }
 
-    /// Send the damaged area to the renderer and forget it.
-    pub fn flush(&mut self, sink: &EventSink) {
+    /// Send the damaged area to the renderer and forget it. Returns the
+    /// number of frames sent and their pixels.
+    pub fn flush(&mut self, sink: &EventSink) -> (u32, u64) {
+        let (mut frames, mut pixels) = (0, 0);
         for region in coalesce(std::mem::take(&mut self.damage)) {
+            frames += 1;
+            pixels += region.area();
             sink(RemoteEvent::Frame {
                 // A region is clipped to the framebuffer, whose size is u16.
                 x: region.x as u16,
@@ -163,6 +167,7 @@ impl Framebuffer {
                 rgba: self.read(region),
             });
         }
+        (frames, pixels)
     }
 
     fn offset(&self, x: u32, y: u32) -> usize {
@@ -243,7 +248,7 @@ mod tests {
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink_events = events.clone();
         let sink: EventSink = Arc::new(move |event| sink_events.lock().unwrap().push(event));
-        fb.flush(&sink);
+        let _ = fb.flush(&sink);
         let out = events.lock().unwrap().clone();
         out
     }

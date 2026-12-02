@@ -10,7 +10,7 @@ use super::CmdResult;
 use crate::state::Ctx;
 use netcatty_core::ipc::{
     RemoteDesktopControlEvent, RemoteDesktopInputEvent, RemoteDesktopInputPayload,
-    RemoteDesktopOptions, StartSessionResult,
+    RemoteDesktopOptions, RemoteDesktopStats, StartSessionResult,
 };
 use netcatty_core::CoreError;
 use netcatty_rdesktop::{
@@ -86,6 +86,20 @@ pub(crate) fn encode_event(event: RemoteEvent) -> InvokeResponseBody {
         }
         RemoteEvent::Clipboard(text) => RemoteDesktopControlEvent::Clipboard { text },
         RemoteEvent::Bell => RemoteDesktopControlEvent::Bell,
+        RemoteEvent::Stats(stats) => RemoteDesktopControlEvent::Stats(RemoteDesktopStats {
+            interval_ms: stats.interval_ms,
+            bytes_in: stats.bytes_in,
+            rects: stats.rects,
+            updates: stats.updates,
+            requests: stats.requests,
+            frames_out: stats.frames_out,
+            pixels_out: stats.pixels_out,
+            buffer_us: stats.buffer_us,
+            send_us: stats.send_us,
+            sent_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_millis() as u64),
+        }),
         RemoteEvent::Closed { error } => RemoteDesktopControlEvent::Closed { error },
     };
     // Serializing a plain tagged enum cannot fail.

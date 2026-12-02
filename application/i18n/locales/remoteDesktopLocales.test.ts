@@ -33,6 +33,19 @@ const keys = [
   'remoteDesktop.field.passwordHint.rdp',
   'remoteDesktop.field.passwordHint.vnc',
   'remoteDesktop.saveAndConnect',
+  'remoteDesktop.stats.toggle',
+  'remoteDesktop.stats.waiting',
+  'remoteDesktop.stats.desktop',
+  'remoteDesktop.stats.network',
+  'remoteDesktop.stats.updates',
+  'remoteDesktop.stats.requests',
+  'remoteDesktop.stats.tiles',
+  'remoteDesktop.stats.buffer',
+  'remoteDesktop.stats.framesOut',
+  'remoteDesktop.stats.send',
+  'remoteDesktop.stats.channel',
+  'remoteDesktop.stats.framesIn',
+  'remoteDesktop.stats.paint',
 ] as const;
 
 test('remote desktop strings exist in every shipped locale', () => {

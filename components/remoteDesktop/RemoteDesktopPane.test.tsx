@@ -505,3 +505,55 @@ test('a VNC pane never asks the server to resize', async (t) => {
   await harness.resize(env.canvas().parentElement as HTMLElement, 1600, 900);
   assert.equal(harness.pendingTimers(), 0);
 });
+
+test('the stats toggle shows backend and paint stats once they arrive', async (t) => {
+  const env = mountEnvironment(t);
+  await act(async () => {
+    env.root.render(
+      <RemoteDesktopPane
+        host={vncHost}
+        protocol="vnc"
+        sessionId="session-vnc-stats"
+        keys={[]}
+        identities={[]}
+        isVisible
+        isFocused
+        inWorkspace={false}
+      />,
+    );
+  });
+  await act(async () => env.backend.starts[0].emit({ type: 'connected', width: 5120, height: 2880 }));
+  const overlay = () => env.pane().querySelector('[data-remote-desktop-stats="true"]');
+  const stats = {
+    type: 'stats' as const,
+    intervalMs: 1000,
+    bytesIn: 3 * 1024 * 1024,
+    rects: 120,
+    updates: 30,
+    requests: 31,
+    framesOut: 30,
+    pixelsOut: 1000,
+    bufferUs: 150_000,
+    sendUs: 2_000,
+    sentAt: Date.now(),
+  };
+
+  // Hidden by default: stats events are counted but not shown.
+  await act(async () => env.backend.starts[0].emit(stats));
+  assert.equal(overlay(), null);
+
+  const toggle = env.pane().querySelector('button[aria-label="remoteDesktop.stats.toggle"]') as HTMLButtonElement;
+  await act(async () => toggle.click());
+  assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+  assert.match(overlay()?.textContent ?? '', /remoteDesktop\.stats\.waiting/);
+
+  await act(async () => env.backend.starts[0].emit(stats));
+  const text = overlay()?.textContent ?? '';
+  assert.match(text, /5120×2880/);
+  assert.match(text, /3\.00 MB\/s/);
+  assert.match(text, /remoteDesktop\.stats\.updates30\/s/);
+  assert.match(text, /remoteDesktop\.stats\.buffer5\.0 ms/);
+
+  await act(async () => toggle.click());
+  assert.equal(overlay(), null);
+});

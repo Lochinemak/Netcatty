@@ -1165,6 +1165,34 @@ pub struct RemoteDesktopInputPayload {
     pub events: Vec<RemoteDesktopInputEvent>,
 }
 
+/// Performance counters of a remote desktop session over `interval_ms`, sent
+/// about once a second for the viewer's statistics overlay.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteDesktopStats {
+    /// Length of the period the counters cover.
+    pub interval_ms: u32,
+    /// Bytes received from the server.
+    pub bytes_in: u64,
+    /// Rectangles decoded (a ZRLE update arrives as 64×64 tiles).
+    pub rects: u32,
+    /// Updates shown: batches of rectangles sent to the renderer together.
+    pub updates: u32,
+    /// Framebuffer update requests sent to the server.
+    pub requests: u32,
+    /// Frame messages sent to the renderer, and their pixels.
+    pub frames_out: u32,
+    pub pixels_out: u64,
+    /// Summed wait of each shown update from its first decoded rectangle to
+    /// being sent, in microseconds.
+    pub buffer_us: u64,
+    /// Time spent copying and sending frames to the renderer, microseconds.
+    pub send_us: u64,
+    /// Wall clock when the message was sent (Unix milliseconds): the renderer
+    /// compares it with its own clock to see how far the channel lags.
+    pub sent_at: u64,
+}
+
 /// Control message of a remote desktop session, delivered as JSON on the
 /// session's channel. Pixel data travels as binary messages on the same
 /// channel (see `rust/docs/ipc-contract.md`).
@@ -1183,6 +1211,7 @@ pub enum RemoteDesktopControlEvent {
         text: String,
     },
     Bell,
+    Stats(RemoteDesktopStats),
     /// Always the last message. `error` is absent for a deliberate close.
     Closed {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1250,6 +1279,22 @@ mod remote_desktop_tests {
         assert_eq!(
             serde_json::to_string(&RemoteDesktopControlEvent::Closed { error: None }).unwrap(),
             r#"{"type":"closed"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&RemoteDesktopControlEvent::Stats(RemoteDesktopStats {
+                interval_ms: 1000,
+                bytes_in: 2,
+                rects: 3,
+                updates: 4,
+                requests: 5,
+                frames_out: 6,
+                pixels_out: 7,
+                buffer_us: 8,
+                send_us: 9,
+                sent_at: 10,
+            }))
+            .unwrap(),
+            r#"{"type":"stats","intervalMs":1000,"bytesIn":2,"rects":3,"updates":4,"requests":5,"framesOut":6,"pixelsOut":7,"bufferUs":8,"sendUs":9,"sentAt":10}"#
         );
         assert_eq!(
             serde_json::to_string(&RemoteDesktopControlEvent::Closed {
