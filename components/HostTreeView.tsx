@@ -767,6 +767,13 @@ const HostTreeItem: React.FC<HostTreeItemProps> = ({
     ? 'select'
     : 'connect';
 
+  const activation = resolveHostActivateAction({
+    behavior: normalizedHostClickBehavior,
+    isMultiSelectMode: Boolean(isMultiSelectMode),
+    focusedHostId,
+    hostId: host.id,
+  });
+
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
@@ -802,17 +809,11 @@ const HostTreeItem: React.FC<HostTreeItemProps> = ({
             if (!ids) e.preventDefault();
           }}
           onClick={() => {
-            const action = resolveHostActivateAction({
-              behavior: normalizedHostClickBehavior,
-              isMultiSelectMode: Boolean(isMultiSelectMode),
-              focusedHostId,
-              hostId: host.id,
-            });
-            if (action === 'toggle-multi') {
+            if (activation === 'toggle-multi') {
               toggleHostSelection?.(host.id);
               return;
             }
-            if (action === 'select') {
+            if (activation === 'select') {
               onFocusHost?.(host.id);
               return;
             }
@@ -821,17 +822,11 @@ const HostTreeItem: React.FC<HostTreeItemProps> = ({
           onKeyDown={(event) => {
             if (event.key !== 'Enter' && event.key !== ' ') return;
             event.preventDefault();
-            const action = resolveHostActivateAction({
-              behavior: normalizedHostClickBehavior,
-              isMultiSelectMode: Boolean(isMultiSelectMode),
-              focusedHostId,
-              hostId: host.id,
-            });
-            if (action === 'toggle-multi') {
+            if (activation === 'toggle-multi') {
               toggleHostSelection?.(host.id);
               return;
             }
-            if (action === 'select') {
+            if (activation === 'select') {
               onFocusHost?.(host.id);
               return;
             }
@@ -897,6 +892,7 @@ const HostTreeItem: React.FC<HostTreeItemProps> = ({
         />
       </ContextMenuTrigger>
       <HostTreeHostContextMenuContent
+        enterConnects={activation === 'connect'}
         host={host}
         onConnect={onConnect}
         onOpenBrowser={onOpenBrowser}

@@ -28,6 +28,7 @@ import { Host, TerminalSession, Workspace } from '../../types';
 import { DISTRO_LOGOS, DISTRO_COLORS } from '../DistroAvatar';
 import { getShellIconPath, isMonochromeShellIcon } from '../../lib/useDiscoveredShells';
 import { handleTabCloseButtonMouseDown, handleTabDragThresholdDrag, handleTabDragThresholdDragStart, handleTabDragThresholdMouseDown, handleTabDragThresholdRelease, handleTabMiddleClickClose } from '../../lib/tabInteractions';
+import { BoundMenuShortcut } from '../ui/BoundMenuShortcut';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '../ui/context-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { SessionTabContextMenuContent } from './SessionTabContextMenuContent';
@@ -597,7 +598,10 @@ export const PluginViewTopTab: React.FC<PluginViewTopTabProps> = memo(({
         <TooltipContent>{tab.pluginName}</TooltipContent>
       </Tooltip>
       <ContextMenuContent>
-        <ContextMenuItem onClick={() => onClose(tab.id)}>{t('common.close')}</ContextMenuItem>
+        <ContextMenuItem onClick={() => onClose(tab.id)}>
+          {t('common.close')}
+          {isActive && <BoundMenuShortcut action="closeTab" />}
+        </ContextMenuItem>
         {renderBulkCloseItems(tab.id)}
       </ContextMenuContent>
     </ContextMenu>
@@ -771,6 +775,7 @@ export const EditorTopTab: React.FC<EditorTopTabProps> = memo(({
       <ContextMenuItem onClick={() => onRequestCloseEditorTab(editorTab.id)}>
         <X size={14} className="mr-2" />
         {t('sftp.editor.close')}
+        {isActive && !isDetached && <BoundMenuShortcut action="closeTab" />}
       </ContextMenuItem>
     </ContextMenuContent>
     </ContextMenu>
@@ -963,6 +968,7 @@ export const SessionTopTab: React.FC<SessionTopTabProps> = memo(({
     <ContextMenu>
       {tabTrigger}
       <SessionTabContextMenuContent
+        closeShortcutAction={isActive ? 'closeTab' : undefined}
         sessionId={session.id}
         onCloseSession={onCloseSession}
         onCopySession={onCopySession}
@@ -1169,6 +1175,7 @@ export const WorkspaceTopTab: React.FC<WorkspaceTopTabProps> = memo(({
         {onRequestAddToWorkspace && (
           <ContextMenuItem onClick={() => onRequestAddToWorkspace(workspace.id)}>
             {t('tabs.addSessionToWorkspace')}
+            {isActive && <BoundMenuShortcut action="addSessionToWorkspace" />}
           </ContextMenuItem>
         )}
         {onDetachSessionFromWorkspace && detachSessions.map((session) => (
@@ -1186,6 +1193,7 @@ export const WorkspaceTopTab: React.FC<WorkspaceTopTabProps> = memo(({
         )}
         <ContextMenuItem className="text-destructive" onClick={() => onCloseWorkspace(workspace.id)}>
           {t('common.close')}
+          {isActive && <BoundMenuShortcut action="closeTab" />}
         </ContextMenuItem>
         {renderBulkCloseItems(workspace.id)}
       </ContextMenuContent>

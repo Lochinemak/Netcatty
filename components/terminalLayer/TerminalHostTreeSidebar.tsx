@@ -481,6 +481,7 @@ const HostTreeFlatRowItem = memo<HostTreeFlatRowProps>(({
           </ContextMenuTrigger>
           {menuActions ? (
             <HostTreeHostContextMenuContent
+              enterConnects={!isInlineEditing}
               host={row.host}
               onConnect={onConnect}
               onSplitHost={onSplitHost}
@@ -493,7 +494,7 @@ const HostTreeFlatRowItem = memo<HostTreeFlatRowProps>(({
             />
           ) : (
             <ContextMenuContent>
-              <ContextMenuItem onClick={() => onConnect(row.host)}>
+              <ContextMenuItem shortcut={isInlineEditing ? undefined : 'Enter'} onClick={() => onConnect(row.host)}>
                 <Server className="mr-2 h-4 w-4" /> {t('vault.hosts.connect')}
               </ContextMenuItem>
               <ContextMenuItem onClick={() => onEditHost?.(row.host)}>
