@@ -763,6 +763,7 @@ export const ruTerminalMessages: Messages = {
   'tabs.duplicateSession': 'Дублировать сессию',
   'tabs.copyTabToNewWindow': 'Копировать вкладку в новое окно',
   'tabs.copyTabToNewWindowFailed': 'Не удалось открыть вкладку в новом окне',
+  'tabs.convertToWorkspace': 'Преобразовать в рабочую область',
   'tabs.closeOthers': 'Закрыть остальные',
   'tabs.closeToLeft': 'Закрыть вкладки слева',
   'tabs.closeToRight': 'Закрыть вкладки справа',

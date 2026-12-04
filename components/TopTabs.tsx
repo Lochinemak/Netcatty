@@ -191,6 +191,7 @@ interface TopTabsProps {
   onCopySession: (sessionId: string) => void;
   onDuplicateSession?: (sessionId: string) => void;
   onCopySessionToNewWindow: (sessionId: string) => void;
+  onConvertSessionToWorkspace?: (sessionId: string) => void;
   onEditHost?: (host: Host) => void;
   onRenameWorkspace: (workspaceId: string) => void;
   onCopyWorkspace: (workspaceId: string) => void;
@@ -247,6 +248,7 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
   onCopySession,
   onDuplicateSession,
   onCopySessionToNewWindow,
+  onConvertSessionToWorkspace,
   onEditHost,
   onRenameWorkspace,
   onCopyWorkspace,
@@ -1388,6 +1390,7 @@ export const topTabsAreEqual = (prev: TopTabsProps, next: TopTabsProps): boolean
     prev.onCopySession === next.onCopySession &&
     prev.onDuplicateSession === next.onDuplicateSession &&
     prev.onCopySessionToNewWindow === next.onCopySessionToNewWindow &&
+    prev.onConvertSessionToWorkspace === next.onConvertSessionToWorkspace &&
     prev.onEditHost === next.onEditHost &&
     prev.onAppendHostToWorkspace === next.onAppendHostToWorkspace &&
     prev.onRequestAddToWorkspace === next.onRequestAddToWorkspace &&

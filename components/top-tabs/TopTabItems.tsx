@@ -796,6 +796,7 @@ interface SessionTopTabProps {
   onCopySession: (sessionId: string) => void;
   onDuplicateSession?: (sessionId: string) => void;
   onCopySessionToNewWindow: (sessionId: string) => void;
+  onConvertSessionToWorkspace?: (sessionId: string) => void;
   onEditHost?: (host: Host) => void;
   renderBulkCloseItems: RenderBulkCloseItems;
   dynamicTabTitleMode?: DynamicTabTitleMode;
@@ -823,6 +824,7 @@ export const SessionTopTab: React.FC<SessionTopTabProps> = memo(({
   onCopySession,
   onDuplicateSession,
   onCopySessionToNewWindow,
+  onConvertSessionToWorkspace,
   onEditHost,
   renderBulkCloseItems,
   dynamicTabTitleMode,
@@ -966,6 +968,7 @@ export const SessionTopTab: React.FC<SessionTopTabProps> = memo(({
         onCopySession={onCopySession}
         onDuplicateSession={onDuplicateSession}
         onCopySessionToNewWindow={onCopySessionToNewWindow}
+        onConvertSessionToWorkspace={onConvertSessionToWorkspace}
         onReconnectSession={terminalReconnectRegistry.request}
         sessionStatus={session.status}
         reconnectActive={reconnectActive}

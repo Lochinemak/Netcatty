@@ -13,6 +13,7 @@ interface SessionTabContextMenuContentProps {
   /** Duplicate the session with a brand-new connection (fresh auth, e.g. a new bastion login). */
   onDuplicateSession?: (sessionId: string) => void;
   onCopySessionToNewWindow?: (sessionId: string) => void;
+  onConvertSessionToWorkspace?: (sessionId: string) => void;
   onDetachSession?: (sessionId: string) => void;
   onReconnectSession: (sessionId: string) => void;
   sessionStatus: TerminalSession['status'];
@@ -31,6 +32,7 @@ export function SessionTabContextMenuContent({
   onCopySession,
   onDuplicateSession,
   onCopySessionToNewWindow,
+  onConvertSessionToWorkspace,
   onDetachSession,
   onReconnectSession,
   sessionStatus,
@@ -51,6 +53,11 @@ export function SessionTabContextMenuContent({
       {onCopySessionToNewWindow && (
         <ContextMenuItem onClick={() => onCopySessionToNewWindow(sessionId)}>
           {t('tabs.copyTabToNewWindow')}
+        </ContextMenuItem>
+      )}
+      {onConvertSessionToWorkspace && (
+        <ContextMenuItem onClick={() => onConvertSessionToWorkspace(sessionId)}>
+          {t('tabs.convertToWorkspace')}
         </ContextMenuItem>
       )}
       {onDuplicateSession && (

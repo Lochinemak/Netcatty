@@ -852,6 +852,7 @@ export const zhTWTerminalMessages: Messages = {
   'tabs.duplicateSession': '複製工作階段',
   'tabs.copyTabToNewWindow': '複製分頁到新視窗',
   'tabs.copyTabToNewWindowFailed': '無法在新視窗開啟分頁',
+  'tabs.convertToWorkspace': '轉為工作區',
   'tabs.closeOthers': '關閉其他分頁',
   'tabs.closeToLeft': '關閉左側分頁',
   'tabs.closeToRight': '關閉右側分頁',
