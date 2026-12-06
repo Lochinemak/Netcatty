@@ -15,6 +15,7 @@ import '@fontsource/jetbrains-mono/500.css';
 import '@fontsource/jetbrains-mono/600.css';
 import App from './App';
 import { installAutoCorrectionGuard } from './infrastructure/textInputAutoCorrection';
+import { installInactiveWindowAnimationPause } from './infrastructure/windowActivityAnimations';
 import { AppLockGate } from './components/AppLockGate';
 import { loadLocaleMessages } from './application/i18n/messages';
 import { DEFAULT_UI_LOCALE, resolveSupportedLocale } from './infrastructure/config/i18n';
@@ -166,6 +167,8 @@ const getRoute = () => {
 
 // Before the first render, so no field is ever focused without it.
 installAutoCorrectionGuard();
+// Looping animations cost GPU-process CPU every frame; hold them while unseen.
+installInactiveWindowAnimationPause();
 
 const root = ReactDOM.createRoot(rootElement);
 

@@ -197,11 +197,12 @@ export function resolveSessionTabCodingCliIconState(
 }
 
 export const sessionStatusDot = (status: TerminalSession['status'], hasActivity: boolean) => {
+  // The text colour matches so the activity ring (`currentColor`) does too.
   const tone = status === 'connected'
-    ? "bg-emerald-400"
+    ? "bg-emerald-400 text-emerald-400"
     : status === 'connecting'
-      ? "bg-amber-400"
-      : "bg-rose-500";
+      ? "bg-amber-400 text-amber-400"
+      : "bg-rose-500 text-rose-500";
   return (
     <span className="relative inline-flex h-2 w-2 shrink-0 items-center justify-center">
       <span

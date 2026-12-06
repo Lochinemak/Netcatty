@@ -694,8 +694,21 @@ html[data-theme-transition] *::after {
   }
 }
 
+/* Unseen output in a background tab. The breathing catches the eye a few
+   times and then stops: an endless animation keeps Chromium (WebView2)
+   compositing every frame, which is real idle CPU. The ring (in the dot's
+   own colour, `currentColor`) is what keeps marking the tab after that. */
 .session-activity-dot {
-  animation: session-activity-breathe 1.4s ease-in-out infinite;
+  animation: session-activity-breathe 1.4s ease-in-out 4;
+}
+
+.session-activity-dot::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 9999px;
+  border: 1.5px solid currentColor;
+  opacity: 0.55;
 }
 
 @keyframes coding-cli-icon-pulse {
@@ -714,8 +727,34 @@ html[data-theme-transition] *::after {
   animation: coding-cli-icon-pulse 1.1s ease-in-out infinite;
 }
 
+/* Waiting on the user can last for hours: pulse a few times, then rest. The
+   amber tone (CodingCliProviderIcon) still says "waiting" once it stops. */
 .coding-cli-icon-waiting {
-  animation: coding-cli-icon-pulse 1.6s ease-in-out infinite;
+  animation: coding-cli-icon-pulse 1.6s ease-in-out 4;
+}
+
+/* Nobody is looking at an unfocused or hidden window: hold the looping
+   animations where they are, so the compositor can go idle. Only the endless
+   ones: short entrance animations still finish, since code waits on their
+   end (useHostBrowserPanel tracks them to place the native browser view).
+   `infrastructure/windowActivityAnimations.ts` sets the attribute. */
+html[data-window-inactive] :is(
+  .animate-spin,
+  .animate-pulse,
+  .animate-ping,
+  .animate-bounce,
+  .splash-spinner,
+  .session-activity-dot,
+  .coding-cli-icon-busy,
+  .coding-cli-icon-waiting,
+  .thinking-shimmer,
+  .traffic-line,
+  .traffic-line-reverse,
+  .traffic-glow,
+  .fido-touch-ring,
+  .fido-status-dot
+) {
+  animation-play-state: paused !important;
 }
 
 .card-highlight {
