@@ -20,7 +20,9 @@ pub const PLUGIN_JSON_MAX_NODES: usize = 100_000;
 
 pub fn schema() -> &'static Value {
     static SCHEMA: OnceLock<Value> = OnceLock::new();
-    SCHEMA.get_or_init(|| serde_json::from_str(SCHEMA_JSON).expect("plugin contract schema is valid JSON"))
+    SCHEMA.get_or_init(|| {
+        serde_json::from_str(SCHEMA_JSON).expect("plugin contract schema is valid JSON")
+    })
 }
 
 /// A `$defs` constant (`{ "const": ... }`) of the contract.
@@ -40,23 +42,64 @@ fn validators() -> &'static Mutex<HashMap<String, Validator>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// URI the contract is registered under: its own `$id`.
+fn schema_uri() -> &'static str {
+    schema()
+        .get("$id")
+        .and_then(Value::as_str)
+        .unwrap_or("urn:netcatty:plugin-contract")
+}
+
+/// The contract, parsed once and shared by every validator.
+///
+/// A validator used to be built from its own clone of the whole document
+/// (200 KB of JSON, 274 definitions), and `jsonschema` keeps the document a
+/// validator was built from. With one validator cached per definition that
+/// was well over 100 MB of resident heap right after startup. A `Registry`
+/// holds its documents behind `Arc`s, so cloning it per validator is cheap.
+fn registry() -> PluginResult<jsonschema::Registry> {
+    static REGISTRY: OnceLock<Result<jsonschema::Registry, String>> = OnceLock::new();
+    REGISTRY
+        .get_or_init(|| {
+            let resource = jsonschema::Resource::from_contents(schema().clone())
+                .map_err(|err| err.to_string())?;
+            jsonschema::Registry::options()
+                .draft(jsonschema::Draft::Draft202012)
+                .build([(schema_uri(), resource)])
+                .map_err(|err| err.to_string())
+        })
+        .clone()
+        .map_err(|err| PluginError::host(format!("plugin contract schema failed to load: {err}")))
+}
+
 /// Compile (once) a validator for `#/$defs/<definition>`.
 pub fn definition_validator(definition: &str) -> PluginResult<Validator> {
     if let Some(found) = validators().lock().get(definition) {
         return Ok(found.clone());
     }
-    let mut document = schema().clone();
-    if document["$defs"].get(definition).is_none() {
+    if schema()
+        .get("$defs")
+        .and_then(|defs| defs.get(definition))
+        .is_none()
+    {
         return Err(PluginError::host(format!(
             "Unknown plugin contract definition: {definition}"
         )));
     }
-    document["$ref"] = Value::String(format!("#/$defs/{definition}"));
+    // Only a reference into the shared document: the contract's root carries
+    // no validating keyword of its own besides the `$ref` this replaces.
+    let document = serde_json::json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$ref": format!("{}#/$defs/{definition}", schema_uri()),
+    });
     let validator = jsonschema::options()
         .with_draft(jsonschema::Draft::Draft202012)
         .should_validate_formats(true)
+        .with_registry(registry()?)
         .build(&document)
-        .map_err(|err| PluginError::host(format!("plugin contract schema failed to compile: {err}")))?;
+        .map_err(|err| {
+            PluginError::host(format!("plugin contract schema failed to compile: {err}"))
+        })?;
     let validator = Arc::new(validator);
     validators()
         .lock()
@@ -92,7 +135,10 @@ pub fn assert_contract(definition: &str, value: &Value, label: &str) -> PluginRe
     } else {
         Err(PluginError::rpc(
             codes::INVALID_PARAMS,
-            format!("{label} violates the plugin contract: {}", errors.join("; ")),
+            format!(
+                "{label} violates the plugin contract: {}",
+                errors.join("; ")
+            ),
         ))
     }
 }
@@ -205,9 +251,16 @@ mod tests {
             "RpcMessage",
             &json!({ "jsonrpc": "2.0", "id": 1, "method": "storage.get", "params": { "key": "a" } })
         ));
-        assert!(!is_valid("RpcMessage", &json!({ "jsonrpc": "1.0", "id": 1 })));
-        assert!(validation_errors("PluginId", &json!("com.netcatty.hello")).unwrap().is_empty());
-        assert!(!validation_errors("PluginId", &json!("Bad Id")).unwrap().is_empty());
+        assert!(!is_valid(
+            "RpcMessage",
+            &json!({ "jsonrpc": "1.0", "id": 1 })
+        ));
+        assert!(validation_errors("PluginId", &json!("com.netcatty.hello"))
+            .unwrap()
+            .is_empty());
+        assert!(!validation_errors("PluginId", &json!("Bad Id"))
+            .unwrap()
+            .is_empty());
         assert!(!def_const_str("HostInteractionFeature").is_empty());
     }
 
