@@ -95,12 +95,6 @@ export function replaceSlashQueryWithRename(text: string, range: { start: number
   return replaceSlashQueryWithCommand(text, range, 'rename');
 }
 
-function formatContextTokens(tokens: number): string {
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
-  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(tokens >= 100_000 ? 0 : 1)}K`;
-  return String(Math.max(0, Math.round(tokens)));
-}
-
 /**
  * Provider picker payload used by Catty Agent. When set, the model chip
  * opens a single-column model list. The current provider sits on a
@@ -345,7 +339,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
   onListChats,
   onRebindChat,
 }) => {
-  const { t } = useI18n();
+  const { t, resolvedLocale } = useI18n();
   const hasTerminalSelectionAttachment = files.some((file) => file.terminalSelection || file.vaultNoteId);
   const composerDisabled = disabled || isSteering;
   const composerTextRef = useRef(value);
@@ -1143,9 +1137,10 @@ const ChatInput: React.FC<ChatInputProps> = ({
   const contextUsageRingOffset = CONTEXT_USAGE_RING_CIRCUMFERENCE
     * (1 - contextUsagePercent / 100);
   const contextUsageLabel = contextUsage
-    ? `${contextUsage.estimated ? '~' : ''}${t('ai.chat.contextUsage')}`
-      .replace('{used}', formatContextTokens(contextUsage.inputTokens))
-      .replace('{max}', formatContextTokens(contextUsage.contextWindow))
+    ? t(contextUsage.estimated ? 'ai.chat.contextUsage' : 'ai.chat.lastRequestInput', {
+      used: `${contextUsage.estimated ? '~' : ''}${contextUsage.inputTokens.toLocaleString(resolvedLocale)}`,
+      max: contextUsage.contextWindow.toLocaleString(resolvedLocale),
+    }) + (contextUsage.assumedWindow ? ` ${t('ai.chat.assumedContextWindow')}` : '')
     : '';
   const chipClassName =
     'inline-flex h-6 items-center gap-1 rounded-full px-1.5 text-[10.5px] text-foreground/72';
@@ -1876,6 +1871,7 @@ function contextUsageEqual(
     && prev.inputTokens === next.inputTokens
     && prev.contextWindow === next.contextWindow
     && prev.estimated === next.estimated
+    && prev.assumedWindow === next.assumedWindow
   );
 }
 

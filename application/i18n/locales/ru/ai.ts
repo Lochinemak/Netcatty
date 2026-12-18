@@ -6,6 +6,8 @@ export const ruAiMessages: Messages = {
   'ai.chat.attachmentContentUnavailable': 'Содержимое недоступно на этом устройстве',
   'ai.chat.attachmentTooLarge': 'Вложение слишком большое (лимит {limit}). Выберите файл поменьше.',
   'ai.chat.contextUsage': 'Контекст: {used} / {max} токенов',
+  'ai.chat.lastRequestInput': 'Ввод последнего запроса: {used} / {max} токенов',
+  'ai.chat.assumedContextWindow': '(используется размер окна по умолчанию)',
   // AI Settings
   'ai.agentSettings': 'Настройки агента',
   'ai.chat.preparing': 'Подготовка…',

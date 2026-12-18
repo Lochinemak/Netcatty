@@ -5,7 +5,7 @@ import {
   DEFAULT_PROTECT_RECENT_MESSAGES,
   estimateUnknownTokens,
   findSafeChatMessageCompactionSplitIndex,
-  resolveContextWindow,
+  resolveContextWindowWithSource,
 } from '../../contextCompaction';
 import { buildSystemPrompt } from '../../cattyAgent/systemPrompt';
 import {
@@ -29,7 +29,8 @@ import {
   compactCattyMessages,
   prepareCattyMessagesForStream,
 } from '../cattyRuntime';
-import { computeTotalInputTokens, DEFAULT_MAX_OUTPUT_TOKENS } from '../contextBudget';
+import { computeHistoryBudget, computeTotalInputTokens, DEFAULT_MAX_OUTPUT_TOKENS } from '../contextBudget';
+import { resolveToolDefinitionsForBudget } from '../toolDefinitionBudget';
 import { clearChatSessionCancelled } from '../agentStop';
 import { isInvalidAnthropicThinkingSignatureError, isRequestTooLargeError } from '../../errorClassifier';
 import {
@@ -286,11 +287,12 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
       return;
     }
 
-    const contextWindow = resolveContextWindow({
+    const resolvedWindow = resolveContextWindowWithSource({
       provider: context.activeProvider,
       modelId: activeModelId,
       defaultContextWindow: DEFAULT_CONTEXT_WINDOW_TOKENS,
     });
+    const contextWindow = resolvedWindow.contextWindow;
     const maxOutputTokens = context.activeProvider.advancedParams?.maxTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
     const reasoningProviderOptions = applyResponsesApiStatelessStoreOption(
       context.activeProvider,
@@ -321,12 +323,14 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
     // would count the same 10k/20k twice.
     const compactionMaxOutputTokens = maxOutputTokens + reasoningReserveTokens;
     const providerId = context.activeProvider.providerId;
-    const outputReserveTokens = Math.min(maxOutputTokens, Math.ceil(contextWindow * 0.05));
-    const getRequestReserveTokens = () => outputReserveTokens + estimateUnknownTokens({
-      systemPrompt,
-      toolNames: Object.keys(tools),
-      openAIChatAssistantFields: Array.from(openAIChatAssistantFieldsByMessage.values()),
-    }, providerId);
+    const fixedTokens = computeTotalInputTokens({
+      messages: [], providerId, systemPrompt,
+      toolDefinitions: await resolveToolDefinitionsForBudget(tools),
+    });
+    const budget = { contextWindow, maxOutputTokens: compactionMaxOutputTokens, providerId, fixedTokens };
+    const { reservedTokens: fixedHistoryReserve } = computeHistoryBudget(budget);
+    const continuationTokens = (fields: Array<OpenAIChatAssistantFields | undefined>) =>
+      estimateUnknownTokens(fields.filter(Boolean), providerId);
 
     const prepareMessagesForStream = (messages: ModelMessage[]): ModelMessage[] => {
       const pruned = prepareCattyMessagesForStream(messages, {
@@ -355,7 +359,9 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         chatSessionId: sessionId,
         provider: context.activeProvider,
         modelId: activeModelId || context.activeProvider?.defaultModel,
-        reservedTokens: getRequestReserveTokens,
+        reservedTokens: () => fixedHistoryReserve + continuationTokens(
+          collectOpenAIChatAssistantFieldsForMessages(messages, openAIChatAssistantFieldsByMessage),
+        ),
         maxOutputTokens: compactionMaxOutputTokens,
         model,
         toolOutputStore: ctx.toolOutputStore,
@@ -397,19 +403,33 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
       return result;
     };
 
-    const emitContextSnapshot = (messages: ModelMessage[]) => {
+    const emitContextSnapshot = (
+      messages: ModelMessage[],
+      metadata?: {
+        stepNumber?: number;
+        callId?: string;
+        reportedInputTokens?: number;
+        estimatedInputTokens?: number;
+      },
+    ) => {
       ctx.emit({
         id: `context-snapshot-${Date.now()}-${ctx.turnId}`,
         type: 'context_snapshot',
         snapshot: {
           ...promptContext,
           contextWindow,
-          estimatedInputTokens: computeTotalInputTokens({
+          contextWindowSource: resolvedWindow.source,
+          providerConfigId: context.activeProvider?.id,
+          estimatedInputTokens: metadata?.estimatedInputTokens ?? computeTotalInputTokens({
             messages,
             providerId,
-            systemPrompt,
-            toolNames: Object.keys(tools),
+            reservedTokens: fixedTokens + continuationTokens(continuationContext.openAIChatAssistantFields),
           }),
+          ...(metadata?.reportedInputTokens != null
+            ? { reportedInputTokens: metadata.reportedInputTokens }
+            : {}),
+          ...(metadata?.stepNumber != null ? { stepNumber: metadata.stepNumber } : {}),
+          ...(metadata?.callId ? { callId: metadata.callId } : {}),
         },
       } as import('../types').AgentEvent);
     };
@@ -482,6 +502,16 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         : undefined;
 
     const runStream = async (streamMessages: ModelMessage[], streamAssistantMsgId: string) => {
+      // SDK 7 omits request.messages by default. Retain only the prepared
+      // prefix for this stream, never a copy of the conversation in the trace.
+      let pending: {
+        stepNumber: number;
+        messages: ModelMessage[];
+        estimatedInputTokens: number;
+        continuationTokens: number;
+      } | undefined;
+      let measured: { messages: ModelMessage[]; inputTokens: number; continuationTokens: number } | undefined;
+
       await processCattyStream({
         streamSessionId: sessionId,
         model,
@@ -499,8 +529,31 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
         commandTimeoutMs,
         responseIdleTimeoutMs,
         runtimeContext,
-        onAgentEvent: (event) => ctx.emit(event),
+        onAgentEvent: (event) => {
+          ctx.emit(event);
+          if (event.type !== 'step_end' || pending?.stepNumber !== event.stepNumber) return;
+          const { messages, estimatedInputTokens, continuationTokens } = pending;
+          pending = undefined;
+          const { stepNumber, callId, promptTokens } = event;
+          // Per-step promptTokens already includes cached input. Turn totals
+          // count shared prefixes repeatedly and belong only in usage stats.
+          measured = Number.isSafeInteger(promptTokens) && promptTokens > 0
+            ? { messages, inputTokens: promptTokens, continuationTokens }
+            : undefined;
+          emitContextSnapshot(messages, {
+            stepNumber, callId, estimatedInputTokens, reportedInputTokens: measured?.inputTokens,
+          });
+        },
         prepareStep: async ({ stepNumber, messages, runtimeContext: stepRuntimeContext }) => {
+          const fieldTokens = continuationTokens(continuationContext.openAIChatAssistantFields);
+          const previousRequest = measured && {
+            messages: measured.messages,
+            inputTokens: measured.inputTokens,
+            additionalTokens: Math.max(0, fieldTokens - measured.continuationTokens),
+          };
+          const historyBudget = computeHistoryBudget({
+            ...budget, previousRequest, previousContinuationTokens: measured?.continuationTokens,
+          });
           const prepared = await prepareStepContext({
             messages,
             stepNumber,
@@ -509,7 +562,8 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
             providerId: context.activeProvider?.providerId,
             modelId: activeModelId,
             contextWindow,
-            reservedTokens: getRequestReserveTokens(),
+            reservedTokens: historyBudget.reservedTokens + fieldTokens,
+            previousRequest: historyBudget.previousRequest,
             maxOutputTokens: compactionMaxOutputTokens,
             toolOutputStore: ctx.toolOutputStore,
             toolOutputMaxChars,
@@ -533,7 +587,14 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
             console.warn('[Catty] prepareStep produced empty messages; keeping prior step messages (#4102)');
             stepMessages = messages;
           }
-          emitContextSnapshot(stepMessages);
+          const estimatedInputTokens = computeTotalInputTokens({
+            messages: stepMessages,
+            providerId,
+            reservedTokens: fixedTokens + fieldTokens,
+            previousRequest,
+          });
+          pending = { stepNumber, messages: stepMessages, estimatedInputTokens, continuationTokens: fieldTokens };
+          emitContextSnapshot(stepMessages, { stepNumber, estimatedInputTokens });
           return {
             messages: stepMessages,
             runtimeContext: prepared.runtimeContext,
