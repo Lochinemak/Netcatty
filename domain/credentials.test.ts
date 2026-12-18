@@ -203,3 +203,75 @@ test("healPoisonedSecretsForMerge preserves explicit preferred credential deleti
   assert.equal(healed.hosts[0]?.password, undefined);
   assert.equal(healed.hosts[0]?.label, "renamed-on-poisoned-device");
 });
+
+const ENC_V2 = `enc:v2:${Buffer.alloc(28, 7).toString("base64")}`;
+
+test("isEncryptedCredentialPlaceholder detects enc:v2 Rust cipher ciphertext", () => {
+  assert.equal(isEncryptedCredentialPlaceholder(ENC_V2), true);
+  assert.equal(isEncryptedCredentialPlaceholder("enc:v2:"), false);
+  assert.equal(isEncryptedCredentialPlaceholder(`enc:v2:${Buffer.alloc(27, 7).toString("base64")}`), false);
+  assert.equal(isEncryptedCredentialPlaceholder("enc:v2:!!notbase64"), false);
+});
+
+test("AI settings follow the same encrypted sync recovery path as passwords", () => {
+  const payload = samplePayload({
+    settings: {
+      ai: {
+        providers: [
+          { id: "p1", apiKey: ENC_V2, customHeaders: { Authorization: ENC, "X-Tenant": "tenant" } },
+          { id: "p2", apiKey: "plain-key" },
+        ],
+        webSearchConfig: { providerId: "tavily", apiKey: ENC_V2, enabled: true },
+      },
+    },
+  });
+  assert.deepEqual(findSyncPayloadEncryptedCredentialPaths(payload), [
+    "hosts[0].password",
+    "keys[0].privateKey",
+    "settings.ai.providers[0].apiKey",
+    "settings.ai.providers[0].customHeaders.Authorization",
+    "settings.ai.webSearchConfig.apiKey",
+  ]);
+  const stripped = stripSyncPayloadEncryptedCredentials(payload);
+  assert.equal(stripped.settings?.ai?.providers?.[0]?.apiKey, undefined);
+  assert.deepEqual(stripped.settings?.ai?.providers?.[0]?.customHeaders, { "X-Tenant": "tenant" });
+  assert.equal(stripped.settings?.ai?.providers?.[1]?.apiKey, "plain-key");
+  assert.equal(stripped.settings?.ai?.webSearchConfig?.apiKey, undefined);
+  assert.equal(stripped.settings?.ai?.webSearchConfig?.providerId, "tavily");
+  assert.deepEqual(findSyncPayloadEncryptedCredentialPaths(stripped), []);
+});
+
+test("stripSyncPayloadEncryptedCredentials drops customHeaders when every value is ciphertext", () => {
+  const payload = samplePayload({
+    settings: {
+      ai: {
+        providers: [{ id: "p1", customHeaders: { Authorization: ENC_V2 } }],
+      },
+    },
+  });
+  const stripped = stripSyncPayloadEncryptedCredentials(payload);
+  assert.equal("customHeaders" in (stripped.settings?.ai?.providers?.[0] ?? {}), false);
+});
+
+test("healPoisonedSecretsForMerge heals encrypted AI keys and headers from preferred", () => {
+  const poisoned = samplePayload({
+    settings: {
+      ai: {
+        providers: [{ id: "p1", apiKey: ENC_V2, customHeaders: { Authorization: ENC } }],
+        webSearchConfig: { providerId: "tavily", apiKey: ENC_V2, enabled: true },
+      },
+    },
+  });
+  const preferred = samplePayload({
+    settings: {
+      ai: {
+        providers: [{ id: "p1", apiKey: "local-key", customHeaders: { Authorization: "Bearer local" } }],
+        webSearchConfig: { providerId: "tavily", apiKey: "local-web", enabled: true },
+      },
+    },
+  });
+  const healed = healPoisonedSecretsForMerge(poisoned, preferred, null);
+  assert.equal(healed.settings?.ai?.providers?.[0]?.apiKey, "local-key");
+  assert.deepEqual(healed.settings?.ai?.providers?.[0]?.customHeaders, { Authorization: "Bearer local" });
+  assert.equal(healed.settings?.ai?.webSearchConfig?.apiKey, "local-web");
+});

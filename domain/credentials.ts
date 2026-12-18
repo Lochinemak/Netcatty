@@ -1,6 +1,13 @@
 import type { SyncPayload } from "./sync";
 
 const CREDENTIAL_ENCRYPTION_PREFIX = "enc:v1:";
+/**
+ * Tauri/Rust credential cipher (AES-256-GCM). Ciphertext is
+ * `base64(nonce[12] || ciphertext || tag[16])` with no platform header, so
+ * validation is the prefix plus the minimum decoded length.
+ */
+const CREDENTIAL_ENCRYPTION_V2_PREFIX = "enc:v2:";
+const MIN_V2_CIPHERTEXT_BYTES = 12 + 16;
 
 /**
  * Base64 pattern: only allows A-Z, a-z, 0-9, +, / and trailing = padding.
@@ -87,7 +94,14 @@ const isValidV10V11CiphertextLength = (byteLength: number): boolean => {
 export const isEncryptedCredentialPlaceholder = (
   value: string | undefined | null,
 ): value is string => {
-  if (typeof value !== "string" || !value.startsWith(CREDENTIAL_ENCRYPTION_PREFIX)) {
+  if (typeof value !== "string") return false;
+  if (value.startsWith(CREDENTIAL_ENCRYPTION_V2_PREFIX)) {
+    const payload = value.slice(CREDENTIAL_ENCRYPTION_V2_PREFIX.length);
+    if (!payload || !BASE64_RE.test(payload)) return false;
+    const decoded = decodeBase64Bytes(payload);
+    return decoded !== null && decoded.byteLength >= MIN_V2_CIPHERTEXT_BYTES;
+  }
+  if (!value.startsWith(CREDENTIAL_ENCRYPTION_PREFIX)) {
     return false;
   }
   const payload = value.slice(CREDENTIAL_ENCRYPTION_PREFIX.length);
@@ -104,7 +118,7 @@ export const isEncryptedCredentialPlaceholder = (
 };
 
 /**
- * Strip enc:v1: placeholders from a single credential value.
+ * Strip device-bound ciphertext placeholders (enc:v1:/enc:v2:) from a single credential value.
  * Used at the terminal connection boundary to avoid sending encrypted
  * placeholders as actual passwords to SSH/Telnet servers.
  */
@@ -133,7 +147,8 @@ export const needsVaultStoredKeyHydration = (
 
 /**
  * Scan a sync payload for any fields that still carry device-bound
- * enc:v1: ciphertext.  Returns the dotted paths of offending fields.
+ * device-bound ciphertext (enc:v1:/enc:v2:).  Returns the dotted paths of
+ * offending fields.
  * Used as a pre-upload guard to prevent pushing un-decryptable data.
  */
 export const findSyncPayloadEncryptedCredentialPaths = (
@@ -189,11 +204,84 @@ export const findSyncPayloadEncryptedCredentialPaths = (
     }
   });
 
+  const ai = payload.settings?.ai;
+  ai?.providers?.forEach((provider, index) => {
+    if (isEncryptedCredentialPlaceholder(provider.apiKey as string | undefined)) {
+      issues.push(`settings.ai.providers[${index}].apiKey`);
+    }
+    if (isRecord(provider.customHeaders)) {
+      for (const [name, value] of Object.entries(provider.customHeaders)) {
+        if (isEncryptedCredentialPlaceholder(value as string | undefined)) {
+          issues.push(`settings.ai.providers[${index}].customHeaders.${name}`);
+        }
+      }
+    }
+  });
+  if (isEncryptedCredentialPlaceholder(ai?.webSearchConfig?.apiKey as string | undefined)) {
+    issues.push("settings.ai.webSearchConfig.apiKey");
+  }
+
   return issues;
 };
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
 /**
- * Clear device-bound enc:v1 placeholders from a portable sync payload.
+ * Clear device-bound ciphertext from syncable AI settings. A poisoned cloud
+ * snapshot must not overwrite a device's usable AI API key or custom headers
+ * with ciphertext that cannot be decrypted there.
+ */
+const stripEncryptedAiSettings = (
+  settings: SyncPayload["settings"],
+): SyncPayload["settings"] => {
+  const ai = settings?.ai;
+  if (!settings || !ai) return settings;
+  let changed = false;
+
+  const providers = ai.providers?.map((provider) => {
+    let next = provider;
+    if (isEncryptedCredentialPlaceholder(provider.apiKey as string | undefined)) {
+      next = { ...next };
+      delete next.apiKey;
+      changed = true;
+    }
+    if (isRecord(next.customHeaders)) {
+      const entries = Object.entries(next.customHeaders).filter(
+        ([, value]) => !isEncryptedCredentialPlaceholder(value as string | undefined),
+      );
+      if (entries.length !== Object.keys(next.customHeaders).length) {
+        const rest = { ...next };
+        if (entries.length > 0) rest.customHeaders = Object.fromEntries(entries);
+        else delete rest.customHeaders;
+        next = rest;
+        changed = true;
+      }
+    }
+    return next;
+  });
+
+  let webSearchConfig = ai.webSearchConfig;
+  if (webSearchConfig && isEncryptedCredentialPlaceholder(webSearchConfig.apiKey as string | undefined)) {
+    const { apiKey: _removed, ...rest } = webSearchConfig;
+    webSearchConfig = rest;
+    changed = true;
+  }
+
+  if (!changed) return settings;
+  return {
+    ...settings,
+    ai: {
+      ...ai,
+      ...(providers !== undefined ? { providers } : {}),
+      ...(webSearchConfig !== undefined ? { webSearchConfig } : {}),
+    },
+  };
+};
+
+/**
+ * Clear device-bound ciphertext placeholders (enc:v1:/enc:v2:) from a
+ * portable sync payload.
  *
  * Cloud / backup payloads must carry plaintext secrets (protected by the
  * master key envelope). If a previous bug uploaded undecryptable local
@@ -248,6 +336,8 @@ export const stripSyncPayloadEncryptedCredentials = (
     return next;
   });
 
+  const settings = stripEncryptedAiSettings(payload.settings);
+
   return {
     ...payload,
     hosts,
@@ -255,6 +345,7 @@ export const stripSyncPayloadEncryptedCredentials = (
     identities: identities ?? payload.identities,
     proxyProfiles: proxyProfiles ?? payload.proxyProfiles,
     groupConfigs: groupConfigs ?? payload.groupConfigs,
+    ...(settings !== payload.settings ? { settings } : {}),
   };
 };
 
@@ -285,8 +376,104 @@ const healPoisonedCredential = (
   return usableCredential(fallbackValue);
 };
 
+const healPoisonedAiSettings = (
+  poisonedSettings: SyncPayload["settings"],
+  preferredSettings: SyncPayload["settings"],
+  fallbackSettings: SyncPayload["settings"] | undefined,
+): SyncPayload["settings"] => {
+  const poisonedAi = poisonedSettings?.ai;
+  if (!poisonedSettings || !poisonedAi) return poisonedSettings;
+  const preferredAi = preferredSettings?.ai;
+  const fallbackAi = fallbackSettings?.ai;
+  let changed = false;
+
+  const preferredProviders = new Map(
+    (preferredAi?.providers ?? []).map((provider) => [provider.id, provider]),
+  );
+  const fallbackProviders = new Map(
+    (fallbackAi?.providers ?? []).map((provider) => [provider.id, provider]),
+  );
+  const providerHeader = (
+    provider: Record<string, unknown> | undefined,
+    name: string,
+  ): string | undefined => {
+    const headers = provider?.customHeaders;
+    return isRecord(headers) ? (headers[name] as string | undefined) : undefined;
+  };
+
+  const providers = poisonedAi.providers?.map((provider) => {
+    const id = typeof provider.id === "string" ? provider.id : undefined;
+    const preferredProvider = id != null ? preferredProviders.get(id) : undefined;
+    const fallbackProvider = id != null ? fallbackProviders.get(id) : undefined;
+    let next = provider;
+
+    if (isEncryptedCredentialPlaceholder(next.apiKey as string | undefined)) {
+      const healed = healPoisonedCredential(
+        preferredProvider,
+        preferredProvider?.apiKey as string | undefined,
+        fallbackProvider?.apiKey as string | undefined,
+      );
+      next = { ...next };
+      if (healed !== undefined) next.apiKey = healed;
+      else delete next.apiKey;
+      changed = true;
+    }
+
+    if (isRecord(next.customHeaders)) {
+      let headersChanged = false;
+      const headers: Record<string, unknown> = {};
+      for (const [name, value] of Object.entries(next.customHeaders)) {
+        if (!isEncryptedCredentialPlaceholder(value as string | undefined)) {
+          headers[name] = value;
+          continue;
+        }
+        headersChanged = true;
+        const healed = preferredProvider
+          ? usableCredential(providerHeader(preferredProvider, name))
+          : usableCredential(providerHeader(fallbackProvider, name));
+        if (healed !== undefined) headers[name] = healed;
+      }
+      if (headersChanged) {
+        const rest = { ...next };
+        if (Object.keys(headers).length > 0) rest.customHeaders = headers;
+        else delete rest.customHeaders;
+        next = rest;
+        changed = true;
+      }
+    }
+    return next;
+  });
+
+  let webSearchConfig = poisonedAi.webSearchConfig;
+  if (webSearchConfig && isEncryptedCredentialPlaceholder(webSearchConfig.apiKey as string | undefined)) {
+    const preferredConfig = preferredAi?.webSearchConfig ?? undefined;
+    const fallbackConfig = fallbackAi?.webSearchConfig ?? undefined;
+    const sameProvider = (config: Record<string, unknown> | null | undefined): config is Record<string, unknown> =>
+      config != null && config.providerId === webSearchConfig?.providerId;
+    let healed: string | undefined;
+    if (sameProvider(preferredConfig)) {
+      healed = usableCredential(preferredConfig.apiKey as string | undefined);
+    } else if (sameProvider(fallbackConfig)) {
+      healed = usableCredential(fallbackConfig.apiKey as string | undefined);
+    }
+    const { apiKey: _removed, ...rest } = webSearchConfig;
+    webSearchConfig = healed !== undefined ? { ...rest, apiKey: healed } : rest;
+    changed = true;
+  }
+
+  if (!changed) return poisonedSettings;
+  return {
+    ...poisonedSettings,
+    ai: {
+      ...poisonedAi,
+      ...(providers !== undefined ? { providers } : {}),
+      ...(webSearchConfig !== undefined ? { webSearchConfig } : {}),
+    },
+  };
+};
+
 /**
- * Before three-way merge, replace device-bound enc:v1 secrets on `poisoned`
+ * Before three-way merge, replace device-bound ciphertext secrets on `poisoned`
  * with usable values from `preferred` then `fallback`. Used for both remote
  * and local sides so a poisoned field cannot win the entity-level merge and
  * delete a still-usable secret from the other side / base.
@@ -450,6 +637,8 @@ export const healPoisonedSecretsForMerge = (
     return changed ? next : config;
   });
 
+  const settings = healPoisonedAiSettings(poisoned.settings, preferred.settings, fallback?.settings);
+
   return {
     ...poisoned,
     hosts,
@@ -457,6 +646,7 @@ export const healPoisonedSecretsForMerge = (
     identities: identities ?? poisoned.identities,
     proxyProfiles: proxyProfiles ?? poisoned.proxyProfiles,
     groupConfigs: groupConfigs ?? poisoned.groupConfigs,
+    ...(settings !== poisoned.settings ? { settings } : {}),
   };
 };
 

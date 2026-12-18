@@ -1,3 +1,4 @@
+import { isEncryptedCredentialPlaceholder } from '../../domain/credentials';
 import { decryptFieldResult, encryptField } from '../persistence/secureFieldAdapter';
 
 export type HeaderRow = { name: string; value: string };
@@ -26,7 +27,7 @@ export async function encryptProviderHeaders(headers: Record<string, string>): P
     if (!value) return [name, value];
     const encrypted = await encryptField(value);
     // Unlike ordinary settings, never fall back to saving header secrets in plaintext.
-    if (!encrypted?.startsWith('enc:v1:') || encrypted === value) {
+    if (!isEncryptedCredentialPlaceholder(encrypted) || encrypted === value) {
       throw new Error('Secure header storage is unavailable');
     }
     return [name, encrypted];

@@ -784,7 +784,10 @@ test("applySyncPayload restores AI configuration settings", async () => {
 
   await applySyncPayload(payload, { importVaultData: () => {} });
 
-  assert.deepEqual(JSON.parse(localStorage.getItem(storageKeys.STORAGE_KEY_AI_PROVIDERS)!), providers);
+  // Device-bound ciphertext in a payload is dropped rather than persisted.
+  const { apiKey: _providerKey, ...providerWithoutKey } = providers[0]!;
+  const { apiKey: _webKey, ...webSearchWithoutKey } = webSearch;
+  assert.deepEqual(JSON.parse(localStorage.getItem(storageKeys.STORAGE_KEY_AI_PROVIDERS)!), [providerWithoutKey]);
   assert.equal(localStorage.getItem(storageKeys.STORAGE_KEY_AI_ACTIVE_PROVIDER), "anthropic-main");
   assert.equal(localStorage.getItem(storageKeys.STORAGE_KEY_AI_ACTIVE_MODEL), "claude-test");
   assert.equal(localStorage.getItem(storageKeys.STORAGE_KEY_AI_PERMISSION_MODE), "observer");
@@ -796,7 +799,7 @@ test("applySyncPayload restores AI configuration settings", async () => {
   assert.equal(localStorage.getItem(storageKeys.STORAGE_KEY_AI_MAX_ITERATIONS), "5");
   assert.deepEqual(JSON.parse(localStorage.getItem(storageKeys.STORAGE_KEY_AI_AGENT_MODEL_MAP)!), { claude: "claude-test" });
   assert.deepEqual(JSON.parse(localStorage.getItem(storageKeys.STORAGE_KEY_AI_AGENT_PROVIDER_MAP)!), { catty: "anthropic-main" });
-  assert.deepEqual(JSON.parse(localStorage.getItem(storageKeys.STORAGE_KEY_AI_WEB_SEARCH)!), webSearch);
+  assert.deepEqual(JSON.parse(localStorage.getItem(storageKeys.STORAGE_KEY_AI_WEB_SEARCH)!), webSearchWithoutKey);
   assert.equal(localStorage.getItem(storageKeys.STORAGE_KEY_AI_SHOW_TERMINAL_SELECTION_ACTION), "false");
 });
 
@@ -2338,4 +2341,75 @@ test('sync prepares header encryption once before importing and leaves input unc
   assert.deepEqual(events, ['encrypt', 'import']);
   assert.equal(JSON.stringify(payload), original);
   assert.deepEqual(JSON.parse(localStorage.getItem(storageKeys.STORAGE_KEY_AI_PROVIDERS)!)[0].customHeaders, { 'X-Tenant': sealed });
+});
+
+test("buildCloudSyncPayload decrypts enc:v2 (Tauri) AI API keys and apply re-encrypts locally", async () => {
+  localStorage.clear();
+  const remoteSealed = `enc:v2:${Buffer.alloc(28, 5).toString("base64")}`;
+  const localSealed = `enc:v2:${Buffer.alloc(28, 9).toString("base64")}`;
+  Object.defineProperty(globalThis, "window", {
+    value: {
+      netcatty: {
+        credentialsDecrypt: async (value: string) => value === remoteSealed ? "sk-tauri-key" : value,
+        credentialsEncrypt: async (value: string) => value === "sk-tauri-key" ? localSealed : value,
+      },
+      dispatchEvent: () => true,
+    },
+    configurable: true,
+  });
+  localStorage.setItem(storageKeys.STORAGE_KEY_AI_PROVIDERS, JSON.stringify([{
+    id: "openai-main",
+    providerId: "openai",
+    name: "OpenAI",
+    apiKey: remoteSealed,
+    enabled: true,
+  }]));
+
+  const portable = buildSyncPayload(vault([]));
+  assert.equal("apiKey" in (portable.settings?.ai?.providers?.[0] ?? {}), false);
+
+  const payload = await buildCloudSyncPayload(vault([]));
+  assert.equal(payload.settings?.ai?.providers?.[0]?.apiKey, "sk-tauri-key");
+
+  await applySyncPayload(payload, { importVaultData: () => {} });
+  const stored = JSON.parse(localStorage.getItem(storageKeys.STORAGE_KEY_AI_PROVIDERS)!);
+  assert.equal(stored[0].apiKey, localSealed);
+});
+
+test("applySyncPayload drops undecryptable enc:v2 AI keys and preserves the local key", async () => {
+  localStorage.clear();
+  const remoteSealed = `enc:v2:${Buffer.alloc(28, 5).toString("base64")}`;
+  const localSealed = `enc:v2:${Buffer.alloc(28, 8).toString("base64")}`;
+  localStorage.setItem(storageKeys.STORAGE_KEY_AI_PROVIDERS, JSON.stringify([{
+    id: "openai-main",
+    providerId: "openai",
+    name: "OpenAI",
+    apiKey: localSealed,
+    enabled: true,
+  }]));
+
+  const payload: SyncPayload = {
+    hosts: [],
+    keys: [],
+    identities: [],
+    snippets: [],
+    customGroups: [],
+    settings: {
+      ai: {
+        providers: [{
+          id: "openai-main",
+          providerId: "openai",
+          name: "OpenAI",
+          apiKey: remoteSealed,
+          enabled: true,
+        }],
+      },
+    },
+    syncedAt: 1,
+  } as SyncPayload;
+
+  await applySyncPayload(payload, { importVaultData: () => {} });
+
+  const stored = JSON.parse(localStorage.getItem(storageKeys.STORAGE_KEY_AI_PROVIDERS)!);
+  assert.equal(stored[0].apiKey, localSealed);
 });

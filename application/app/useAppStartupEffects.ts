@@ -12,6 +12,7 @@ import { hasNewSourceFingerprint } from '../state/sftp/transferProgressMetadata'
 import { STORAGE_KEY_SFTP_TRANSFER_CONCURRENCY } from '../../infrastructure/config/storageKeys';
 import type { TransferTask } from '../../domain/models';
 import { isTerminalBootEpochCurrent } from '../../domain/terminalBootEpoch';
+import { isEncryptedCredentialPlaceholder } from '../../domain/credentials';
 import {
   canApplyDedicatedResumeProgress,
   createDedicatedResumeChildUpdateBatcher,
@@ -620,7 +621,7 @@ export function useAppStartupEffects(ctx: StartupEffectsContext) {
         hostname: request.hostname,
         savedPassword: request.savedPassword,
         allowSavePassword: request.allowSavePassword !== false,
-        ...(typeof request.totpUri === "string" && request.totpUri && !request.totpUri.startsWith("enc:v1:")
+        ...(typeof request.totpUri === "string" && request.totpUri && !isEncryptedCredentialPlaceholder(request.totpUri)
           ? { totpUri: request.totpUri }
           : {}),
       }]);

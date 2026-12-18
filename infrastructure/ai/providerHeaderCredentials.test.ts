@@ -34,3 +34,10 @@ test('missing or failed encryption blocks saving; unread encrypted headers block
   await assert.rejects(encryptProviderHeaders({ Authorization: 'secret' }));
   await assert.rejects(decryptProviderHeaders({ Authorization: encrypted }));
 });
+
+test('header values accept the Tauri enc:v2 ciphertext prefix', async () => {
+  const v2 = `enc:v2:${Buffer.alloc(28, 3).toString('base64')}`;
+  bridge({ credentialsEncrypt: async () => v2, credentialsDecrypt: async (value: string) => value === v2 ? 'secret' : value });
+  assert.deepEqual(await encryptProviderHeaders({ 'X-Tenant': 'secret' }), { 'X-Tenant': v2 });
+  assert.deepEqual(await decryptProviderHeaders({ 'X-Tenant': v2 }), { 'X-Tenant': 'secret' });
+});
