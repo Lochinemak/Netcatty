@@ -58,6 +58,7 @@ export interface ComposerModelPickerProps {
    */
   allowCustomEntry?: boolean;
   onSelectProviderModel?: (providerId: string, modelId: string, contextWindow?: number) => void;
+  onContextWindow?: (providerId: string, modelId: string, contextWindow: number) => void;
   onSelectModel?: (modelId: string, options?: { custom?: boolean }) => void;
   onTogglePinned: (entry: ComposerModelPrefEntry) => void;
 }
@@ -125,6 +126,7 @@ export const ComposerModelPicker: React.FC<ComposerModelPickerProps> = ({
   prefs,
   allowCustomEntry = true,
   onSelectProviderModel,
+  onContextWindow,
   onSelectModel,
   onTogglePinned,
 }) => {
@@ -143,7 +145,11 @@ export const ComposerModelPicker: React.FC<ComposerModelPickerProps> = ({
   const previewProvider = hasProviders
     ? providers.find((provider) => provider.id === previewProviderId) ?? providers[0]
     : undefined;
-  const catalog = useProviderModelCatalog(previewProvider, hasProviders);
+  const catalog = useProviderModelCatalog(
+    previewProvider, hasProviders,
+    previewProvider?.id === selectedProviderId ? selectedModelId : undefined,
+    onContextWindow,
+  );
 
   const models = useMemo<ComposerPickerModel[]>(() => {
     if (hasProviders) return catalog.models;
