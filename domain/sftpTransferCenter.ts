@@ -31,7 +31,7 @@ export interface PersistedSftpTransferCenter {
 
 const SAFE_TASK_KEYS: ReadonlySet<keyof TransferTask> = new Set([
   "id", "batchId", "fileName", "originalFileName", "sourcePath", "targetPath",
-  "sourceConnectionId", "targetConnectionId", "targetHostId", "targetConnectionKey",
+  "sourceConnectionId", "targetConnectionId", "targetIsLocal", "targetHostId", "targetConnectionKey",
   "direction", "status", "totalBytes", "transferredBytes", "speed", "error", "warning",
   "startTime", "endTime", "isDirectory", "progressMode", "childTasks", "parentTaskId",
   "sourceLastModified", "preflightStatSkipped", "skipConflictCheck", "replaceExistingTarget", "retryable",
@@ -58,6 +58,7 @@ export function sanitizeSftpTransferTask(value: unknown): TransferTask | null {
     if (source[key] !== undefined) sanitized[key] = source[key];
   }
   const task = sanitized as unknown as TransferTask;
+  if (typeof task.targetIsLocal !== "boolean") task.targetIsLocal = undefined;
   if (typeof task.warning !== "string" || !task.warning.trim()) task.warning = undefined;
   if (task.preflightStatSkipped !== true) task.preflightStatSkipped = undefined;
   if (!Number.isSafeInteger(task.directoryEntryIndex) || (task.directoryEntryIndex ?? -1) < 0) {

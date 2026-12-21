@@ -62,7 +62,7 @@ import {
   type TransferConflictDefaults,
 } from "./transferConflictLifecycle";
 import { getParentPath, joinPath } from "./utils";
-import { promoteDirectoryReplaceStage as promoteDirectoryReplacePaths } from "./directoryReplacePromotion";
+import { expectedDirectoryReplaceStage, getDirectoryCleanupPath, promoteDirectoryReplaceStage as promoteDirectoryReplacePaths } from "./directoryReplacePromotion";
 import {
   isExternalDragDropFileUpload,
   retryExternalDragDropFileUpload,
@@ -666,10 +666,16 @@ export const useSftpTransfers = ({
   }, [getActivePane, getTabByConnectionId]);
 
   const cleanupTaskArtifacts = useCallback(async (task: TransferTask) => {
-    const endpoints = resolveTaskEndpoints(task);
-    const targetPane = endpoints?.targetPane;
-    const targetSftpId = targetPane?.connection && !targetPane.connection.isLocal
-      ? sftpSessionsRef.current.get(targetPane.connection.id)
+    const targetPane = task.stagedTargetPath
+      ? getTabByConnectionId(task.targetConnectionId)?.pane
+      : resolveTaskEndpoints(task)?.targetPane;
+    const connection = targetPane?.connection;
+    const targetSftpId = connection && !connection.isLocal
+      && (!task.stagedTargetPath || (
+        (!task.targetHostId || task.targetHostId === connection.hostId)
+        && (!task.targetConnectionKey || connectionCacheKeyMapRef.current.get(connection.id) === task.targetConnectionKey)
+      ))
+      ? sftpSessionsRef.current.get(connection.id)
       : undefined;
     await netcattyBridge.get()?.cleanupTransferArtifacts?.({
       transferId: task.id,
@@ -677,9 +683,9 @@ export const useSftpTransfers = ({
       targetPath: task.targetPath,
       targetSftpId,
       targetEncoding: targetPane?.filenameEncoding,
-      stagedTargetPath: task.stagedTargetPath,
+      stagedTargetPath: getDirectoryCleanupPath(task, targetSftpId),
     });
-  }, [resolveTaskEndpoints, sftpSessionsRef]);
+  }, [connectionCacheKeyMapRef, getTabByConnectionId, resolveTaskEndpoints, sftpSessionsRef]);
 
   const isTransferCancelledError = useCallback(
     (error: unknown): boolean =>
@@ -1257,10 +1263,10 @@ export const useSftpTransfers = ({
         // Child file tasks are registered in transfers array with their own byte progress.
 
         const stagedTargetPath = task.replaceExistingTarget
-          ? `${task.targetPath}.netcatty-${task.id.replace(/[^A-Za-z0-9_-]/g, "_")}.part`
+          ? expectedDirectoryReplaceStage(task)
           : undefined;
         const directoryTask = stagedTargetPath ? { ...task, targetPath: stagedTargetPath } : task;
-        if (stagedTargetPath) updateTask({ stagedTargetPath });
+        if (stagedTargetPath) updateTask({ stagedTargetPath, targetIsLocal: targetPane.connection!.isLocal });
 
         const dirErrors = await transferDirectory(
           directoryTask,
