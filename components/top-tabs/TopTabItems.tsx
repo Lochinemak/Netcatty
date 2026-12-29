@@ -5,7 +5,7 @@ import {
   useAnySessionActivity,
   useSessionActivity,
 } from '../../application/state/sessionActivityStore';
-import { usePresentedSession } from '../../application/state/sessionPresentationStore';
+import { applySessionPresentation, usePresentedSession } from '../../application/state/sessionPresentationStore';
 import {
   useEditorTabDirty,
   type EditorTabChrome,
@@ -1046,6 +1046,14 @@ const WorkspaceDetachSessionMenuItem: React.FC<{
   );
 });
 WorkspaceDetachSessionMenuItem.displayName = 'WorkspaceDetachSessionMenuItem';
+
+export function resolveWorkspaceTopTabLabel(
+  workspace: Pick<Workspace, 'title' | 'autoTitle' | 'generatedTitle' | 'focusedSessionId'>,
+  sessions: readonly TerminalSession[],
+  _dynamicTabTitleMode?: DynamicTabTitleMode,
+): string {
+  return resolveWorkspaceTabLabel(workspace, sessions.map(applySessionPresentation));
+}
 
 export const WorkspaceTopTab: React.FC<WorkspaceTopTabProps> = memo(({
   workspace,
