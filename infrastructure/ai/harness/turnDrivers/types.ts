@@ -11,6 +11,7 @@ import type {
 } from '../../types';
 import type { ExecutorContext } from '../../cattyAgent/executor';
 import type { AgentBackend, AgentEvent, AgentEventListener } from '../types';
+import type { MeasuredRequest } from '../contextBudget';
 import type { ToolOutputStore } from '../toolOutputStore';
 import type { ToolResultDedup } from '../toolResultDedup';
 import type { SessionStateStore } from '../sessionState';
@@ -69,6 +70,7 @@ export interface CattyTurnContext {
   commandBlocklist?: string[];
   commandTimeout?: number;
   responseIdleTimeout?: number;
+  toolOutputMaxChars?: number;
   terminalSessions: TerminalSessionInfo[];
   webSearchConfig?: WebSearchConfig | null;
   getExecutorContext?: () => ExecutorContext;
@@ -188,9 +190,11 @@ export interface PrepareStepContextInput {
   modelId?: string | null;
   contextWindow?: number;
   reservedTokens?: number;
+  previousRequest?: MeasuredRequest;
   maxOutputTokens?: number;
   protectRecentMessages?: number;
   toolOutputStore?: ToolOutputStore;
+  toolOutputMaxChars?: number;
   runtimeContext: import('../cattyRuntimeContext').CattyRuntimeContext;
   onEvent?: AgentEventListener;
 }

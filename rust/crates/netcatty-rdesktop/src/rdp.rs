@@ -15,8 +15,9 @@ use crate::{
 use ironrdp_connector::connection_activation::ConnectionActivationState;
 use ironrdp_connector::sspi::generator::NetworkRequest;
 use ironrdp_connector::{
-    ClientConnector, Config, ConnectionResult, ConnectorError, ConnectorErrorExt as _,
-    ConnectorResult, Credentials, DesktopSize, ServerName,
+    ClientConnector, Config, ConnectionOutcome, ConnectionResult, ConnectorError,
+    ConnectorErrorExt as _, ConnectorErrorKind, ConnectorResult, Credentials, DesktopSize,
+    ServerName,
 };
 use ironrdp_displaycontrol::client::DisplayControlClient;
 use ironrdp_displaycontrol::pdu::MonitorLayoutEntry;
@@ -29,10 +30,13 @@ use ironrdp_egfx::pdu::{
 };
 use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations};
-use ironrdp_pdu::gcc::{ConnectionType, KeyboardType};
+use ironrdp_pdu::gcc::{
+    ClientClusterData, ConnectionType, KeyboardType, RedirectionFlags, RedirectionVersion,
+};
 use ironrdp_pdu::geometry::InclusiveRectangle;
 use ironrdp_pdu::rdp::capability_sets::{MajorPlatformType, RailSupportLevel};
 use ironrdp_pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
+use ironrdp_pdu::rdp::server_redirection::ServerRedirectionPdu;
 use ironrdp_pdu::WriteBuf;
 use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
@@ -60,6 +64,8 @@ const DESKTOP_SCALE_PERCENT: u32 = 100;
 /// One wheel notch in RDP rotation units.
 const WHEEL_NOTCH: i16 = 120;
 const MAX_WHEEL_NOTCHES: i16 = 8;
+/// Maximum number of MS-RDPBCGR Server Redirection hops followed per connect.
+const MAX_REDIRECTIONS: usize = 4;
 
 pub(crate) async fn run(
     options: &ConnectOptions,
@@ -105,13 +111,20 @@ impl NetworkClient for NoNetworkClient {
     }
 }
 
+#[cfg(test)]
 fn build_config(options: &ConnectOptions) -> Config {
+    build_config_with_security(options, true)
+}
+
+fn build_config_with_security(options: &ConnectOptions, enable_credssp: bool) -> Config {
     let domain = options
         .domain
         .as_deref()
         .map(str::trim)
         .filter(|domain| !domain.is_empty())
         .map(str::to_owned);
+    let password = options.password.clone().unwrap_or_default();
+    let autologon = !enable_credssp && !password.is_empty();
 
     Config {
         desktop_size: DesktopSize {
@@ -126,11 +139,11 @@ fn build_config(options: &ConnectOptions) -> Config {
         monitor_extended_layout: None,
         relative_mouse_input: false,
         enable_tls: true,
-        enable_credssp: true,
+        enable_credssp,
         enable_standard_rdp_security: false,
         credentials: Credentials::UsernamePassword {
             username: options.username.clone().unwrap_or_default(),
-            password: options.password.clone().unwrap_or_default(),
+            password,
         },
         domain,
         client_build: 0,
@@ -151,10 +164,14 @@ fn build_config(options: &ConnectOptions) -> Config {
         platform: platform(),
         hardware_id: None,
         request_data: None,
-        autologon: false,
+        autologon,
         enable_audio_playback: false,
         enable_audio_capture: false,
-        performance_flags: PerformanceFlags::default(),
+        // IronRDP's default sets DISABLE_FULLWINDOWDRAG, which makes servers
+        // paint only a wireframe while dragging windows. Clear that bit while
+        // keeping menu-animation suppression and ClearType font smoothing.
+        performance_flags: PerformanceFlags::DISABLE_MENUANIMATIONS
+            | PerformanceFlags::ENABLE_FONT_SMOOTHING,
         license_cache: None,
         timezone_info: TimezoneInfo::default(),
         compression_type: None,
@@ -181,10 +198,49 @@ fn platform() -> MajorPlatformType {
     }
 }
 
-async fn connect(
+/// Parameters carried across a MS-RDPBCGR Server Redirection hop (including
+/// GNOME Remote Desktop same-host handover).
+#[derive(Default)]
+struct RedirectionHop {
+    session_id: Option<u32>,
+    load_balance_info: Option<String>,
+    password_cookie: Option<Vec<u8>>,
+}
+
+fn redirection_target_host(redirection: &ServerRedirectionPdu, fallback_host: &str) -> String {
+    let pick = |candidate: Option<&String>| {
+        candidate
+            .map(|value| value.trim())
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    pick(redirection.target_net_address.as_ref())
+        .or_else(|| pick(redirection.target_fqdn.as_ref()))
+        .or_else(|| pick(redirection.target_netbios_name.as_ref()))
+        .unwrap_or_else(|| fallback_host.to_owned())
+}
+
+fn should_retry_tls_only(err: &ConnectorError) -> bool {
+    matches!(err.kind(), ConnectorErrorKind::Negotiation(_))
+}
+
+enum ConnectAttemptError {
+    RetryTlsOnly,
+    Fatal(CoreError),
+}
+
+impl From<CoreError> for ConnectAttemptError {
+    fn from(err: CoreError) -> Self {
+        Self::Fatal(err)
+    }
+}
+
+async fn connect_once(
     options: &ConnectOptions,
     bytes_in: Arc<AtomicU64>,
-) -> CoreResult<(ConnectionResult, TlsFramed)> {
+    enable_credssp: bool,
+    hop: &RedirectionHop,
+) -> Result<(ConnectionOutcome, TlsFramed), ConnectAttemptError> {
     let tcp = connect_tcp(&options.host, options.port).await?;
     let client_addr = tcp
         .local_addr()
@@ -198,21 +254,50 @@ async fn connect(
     // connect-time size (scaled by the renderer), or arrives as legacy
     // bitmap updates.
     let h264 = h264_decoder();
-    let mut connector = ClientConnector::new(build_config(options), client_addr)
-        .with_static_channel(
-            DrdynvcClient::new()
-                .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())))
-                .with_dynamic_channel(GraphicsPipelineClient::new(
-                    Box::new(GraphicsPipeline {
-                        h264: h264.is_some(),
-                    }),
-                    h264,
-                )),
-        );
+    let cluster_data = match hop.session_id {
+        Some(session_id) => ClientClusterData {
+            flags: RedirectionFlags::REDIRECTION_SUPPORTED
+                | RedirectionFlags::REDIRECTED_SESSION_FIELD_VALID,
+            redirection_version: RedirectionVersion::V4,
+            redirected_session_id: session_id,
+        },
+        None => ClientClusterData {
+            flags: RedirectionFlags::REDIRECTION_SUPPORTED,
+            redirection_version: RedirectionVersion::V4,
+            redirected_session_id: 0,
+        },
+    };
+    let mut connector = ClientConnector::new(
+        build_config_with_security(options, enable_credssp),
+        client_addr,
+    )
+    .with_cluster_data(cluster_data)
+    .with_static_channel(
+        DrdynvcClient::new()
+            .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())))
+            .with_dynamic_channel(GraphicsPipelineClient::new(
+                Box::new(GraphicsPipeline {
+                    h264: h264.is_some(),
+                }),
+                h264,
+            )),
+    );
+    if let Some(load_balance_info) = &hop.load_balance_info {
+        connector = connector.with_load_balance_info(load_balance_info.clone());
+    }
+    if let Some(cookie) = &hop.password_cookie {
+        connector = connector.with_redirection_password_cookie(cookie.clone());
+    }
 
     let should_upgrade = ironrdp_tokio::connect_begin(&mut framed, &mut connector)
         .await
-        .map_err(connector_error)?;
+        .map_err(|err| {
+            if enable_credssp && should_retry_tls_only(&err) {
+                ConnectAttemptError::RetryTlsOnly
+            } else {
+                ConnectAttemptError::Fatal(connector_error(err))
+            }
+        })?;
 
     // RDP servers almost always present a self-signed certificate, so the
     // chain is not validated (the same default as mstsc's "connect anyway").
@@ -238,10 +323,79 @@ async fn connect(
         None,
     )
     .await
-    .map_err(connector_error)?;
+    .map_err(|err| ConnectAttemptError::Fatal(connector_error(err)))?;
 
-    let connection = outcome.into_connected().map_err(connector_error)?;
-    Ok((connection, framed))
+    Ok((outcome, framed))
+}
+
+async fn connect(
+    options: &ConnectOptions,
+    bytes_in: Arc<AtomicU64>,
+) -> CoreResult<(ConnectionResult, TlsFramed)> {
+    let mut current_options = options.clone();
+    let mut hop = RedirectionHop::default();
+
+    for redirect_count in 0..=MAX_REDIRECTIONS {
+        let attempt = connect_once(&current_options, bytes_in.clone(), true, &hop).await;
+        let (outcome, framed) = match attempt {
+            Ok(result) => result,
+            Err(ConnectAttemptError::RetryTlsOnly) => {
+                tracing::info!(
+                    host = %current_options.host,
+                    "RDP server rejected CredSSP negotiation; retrying with TLS-only security"
+                );
+                match connect_once(&current_options, bytes_in.clone(), false, &hop).await {
+                    Ok(result) => result,
+                    Err(ConnectAttemptError::Fatal(err)) => return Err(err),
+                    Err(ConnectAttemptError::RetryTlsOnly) => {
+                        return Err(CoreError::network(
+                            "RDP TLS-only negotiation retry failed",
+                        ))
+                    }
+                }
+            }
+            Err(ConnectAttemptError::Fatal(err)) => return Err(err),
+        };
+
+        match outcome {
+            ConnectionOutcome::Connected(connection) => return Ok((connection, framed)),
+            ConnectionOutcome::Redirected(redirection) => {
+                if redirect_count == MAX_REDIRECTIONS {
+                    return Err(CoreError::network(
+                        "RDP server exceeded maximum redirection hops",
+                    ));
+                }
+                let next_host = redirection_target_host(&redirection, &current_options.host);
+                tracing::info!(
+                    from = %current_options.host,
+                    to = %next_host,
+                    session_id = redirection.session_id,
+                    "following RDP server redirection"
+                );
+                current_options.host = next_host;
+                if let Some(username) = redirection.username.filter(|v| !v.trim().is_empty()) {
+                    current_options.username = Some(username);
+                }
+                if let Some(domain) = redirection.domain.filter(|v| !v.trim().is_empty()) {
+                    current_options.domain = Some(domain);
+                }
+                let load_balance_info = redirection
+                    .load_balance_info
+                    .as_deref()
+                    .map(|bytes| String::from_utf8_lossy(bytes).trim_end_matches('\0').to_owned())
+                    .filter(|value| !value.is_empty());
+                hop = RedirectionHop {
+                    session_id: Some(redirection.session_id),
+                    load_balance_info,
+                    password_cookie: redirection.password,
+                };
+            }
+        }
+    }
+
+    Err(CoreError::network(
+        "RDP server exceeded maximum redirection hops",
+    ))
 }
 
 async fn session(
@@ -1364,7 +1518,7 @@ mod tests {
 
     #[test]
     fn config_requests_nla_with_the_given_credentials() {
-        let config = build_config(&ConnectOptions {
+        let config = build_config_with_security(&ConnectOptions {
             protocol: crate::RemoteProtocol::Rdp,
             host: "example.test".into(),
             port: 3389,
@@ -1373,8 +1527,18 @@ mod tests {
             domain: Some("  ".into()),
             width: 10,
             height: 20_000,
-        });
+        }, true);
         assert!(config.enable_tls && config.enable_credssp);
+        // Full-window drag must stay enabled (#4854): IronRDP's default sets
+        // DISABLE_FULLWINDOWDRAG, which turns window drags into wireframes.
+        assert!(
+            !config
+                .performance_flags
+                .contains(PerformanceFlags::DISABLE_FULLWINDOWDRAG)
+        );
+        assert!(config
+            .performance_flags
+            .contains(PerformanceFlags::ENABLE_FONT_SMOOTHING));
         // Without an explicit scale the server reuses the account's console
         // DPI, and hosts show different amounts of the same pane.
         assert_eq!(config.desktop_scale_factor, 100);
@@ -1386,5 +1550,20 @@ mod tests {
             Credentials::UsernamePassword { ref username, ref password }
                 if username == "alice" && password == "secret"
         ));
+
+        let tls_only = build_config_with_security(
+            &ConnectOptions {
+                protocol: crate::RemoteProtocol::Rdp,
+                host: "example.test".into(),
+                port: 3389,
+                username: Some("alice".into()),
+                password: Some("secret".into()),
+                domain: None,
+                width: 1280,
+                height: 800,
+            },
+            false,
+        );
+        assert!(tls_only.enable_tls && !tls_only.enable_credssp && tls_only.autologon);
     }
 }

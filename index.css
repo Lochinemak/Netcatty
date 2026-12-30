@@ -17,7 +17,7 @@
      (http://localhost:5173) and packaged (app://netcatty), regardless of
      where the bundled CSS file ends up. A relative ./fonts/... would be
      resolved against dist/assets/index-*.css in production and 404. */
-  src: url("/fonts/SymbolsNerdFontMono-Regular.ttf") format("truetype");
+  src: url("/fonts/SymbolsNerdFontMono-Regular.woff2") format("woff2");
   font-weight: normal;
   font-style: normal;
   font-display: block;
@@ -424,23 +424,21 @@ html.platform-win32 {
 
 @keyframes split-panel-enter {
   0% {
-    width: 0;
-    min-width: 0;
+    transform: translateX(100%);
     opacity: 0;
   }
   55% {
     opacity: 0.88;
   }
   100% {
-    width: var(--aside-inline-width);
-    min-width: var(--aside-inline-width);
+    transform: translateX(0);
     opacity: 1;
   }
 }
 
 .split-panel-enter {
-  animation: split-panel-enter 220ms cubic-bezier(0.24, 0.84, 0.32, 1) both;
-  will-change: width, opacity;
+  animation: split-panel-enter 220ms cubic-bezier(0.24, 0.84, 0.32, 1) backwards;
+  will-change: transform, opacity;
 }
 
 /* Security-key prompts use the same tokens as the shared dialog. Motion stays
@@ -501,11 +499,14 @@ html.platform-win32 {
   color-scheme: light;
 }
 
-/* Global default border color - ensures 'border' class always uses theme color */
-*,
-*::before,
-*::after {
-  border-color: hsl(var(--border));
+@layer base {
+  /* Global default border color - ensures 'border' class always uses theme color
+     without overriding Tailwind @layer utilities border-* color classes. */
+  *,
+  *::before,
+  *::after {
+    border-color: hsl(var(--border));
+  }
 }
 
 body {
@@ -859,6 +860,34 @@ html[data-window-inactive] :is(
   -webkit-user-select: auto;
 }
 
+/* Scrolled boxes export native regions beyond their scroll clip. Only the
+   stationary viewport contributes an exclusion via its inline no-drag style. */
+.top-tab-scroll-viewport,
+.top-tab-scroll-viewport * {
+  -webkit-app-region: none;
+  app-region: none;
+}
+
+/* Fade the clipped tabs into the title bar at the viewport edge, before the drag handle. */
+.top-tab-scroll-viewport[data-fade-left] {
+  --tab-fade-left: min(2.25rem, 25%);
+}
+
+.top-tab-scroll-viewport[data-fade-right] {
+  --tab-fade-right: min(2.25rem, 25%);
+}
+
+.top-tab-scroll-viewport:is([data-fade-left], [data-fade-right]) {
+  mask-image: linear-gradient(to right,
+    transparent, black var(--tab-fade-left, 0px),
+    black calc(100% - var(--tab-fade-right, 0px)), transparent);
+}
+
+/* Removing the Windows titlebar drag space moves tabs and caption controls up to the physical top edge. */
+html.platform-win32 [data-top-tabs-root][data-remove-top-tabs-drag-area="true"] [data-section="top-tabs-toolbar-row"] {
+  height: 1.75rem;
+}
+
 /* Selected top-tab hooks. Fill and text stay on the tab's inline style so the
    unset custom properties fall through to the existing chrome colors. The
    border is a 1px inset outline and stays invisible until
@@ -931,6 +960,16 @@ html[data-window-inactive] :is(
   border-right: var(--terminal-workspace-sidebar-border, none);
 }
 
+/* Host window corner radius for split-pane focus borders touching the outer
+   window edge. Non-fullscreen macOS windows have native rounded corners;
+   Linux/Windows and fullscreen windows stay square. */
+:root {
+  --window-corner-radius: 0px;
+}
+:root[data-platform="darwin"]:not([data-window-fullscreen="true"]) {
+  --window-corner-radius: 10px;
+}
+
 /* Dim terminal text in unfocused workspace panes (default) */
 .workspace-pane:not(:focus-within) .xterm-screen {
   opacity: 0.82;
@@ -940,21 +979,37 @@ html[data-window-inactive] :is(
 .workspace-pane[data-menu-open] .xterm-screen {
   opacity: 1;
 }
-/* Border-style focus indicator (opt-in via data attribute) */
+/* Border-style focus indicator (opt-in via data attribute).
+   Driven by deterministic workspace focus state (data-focused) rather than
+   DOM :focus-within so dialogs, settings, and app switches do not drop the
+   indicator. Suppressed for single-pane workspaces and magnified panes (which
+   render their own independent 1px magnification stroke). */
 [data-workspace-focus="border"] .workspace-pane:not(:focus-within) .xterm-screen {
   opacity: 1;
 }
-[data-workspace-focus="border"] .workspace-pane::after {
+[data-workspace-focus="border"] .workspace-pane[data-multi-pane="true"]::after {
   content: "";
   position: absolute;
   inset: 0;
-  border: 2px solid transparent;
+  box-sizing: border-box;
+  border: var(--workspace-focus-border-width, 1px) solid transparent;
+  border-radius: inherit;
   pointer-events: none;
   transition: border-color 120ms ease;
   z-index: 40;
 }
-[data-workspace-focus="border"] .workspace-pane:focus-within::after {
-  border-color: hsl(var(--primary));
+[data-workspace-focus="border"] .workspace-pane[data-multi-pane="true"][data-workspace-corner-bl="true"]:not([data-magnified="true"])::after {
+  border-bottom-left-radius: var(--workspace-corner-bl-radius, 0px);
+}
+[data-workspace-focus="border"] .workspace-pane[data-multi-pane="true"][data-workspace-corner-br="true"]:not([data-magnified="true"])::after {
+  border-bottom-right-radius: var(--workspace-corner-br-radius, 0px);
+}
+[data-workspace-focus="border"] .workspace-pane[data-multi-pane="true"][data-focused="true"]:not([data-magnified="true"])::after {
+  border-color: var(--workspace-focus-border-color, hsl(var(--primary)));
+}
+[data-workspace-focus="border"] .workspace-pane[data-magnified="true"]::after {
+  border-color: transparent;
+  transition: none;
 }
 
 /* ── Streamdown code block overrides ── */

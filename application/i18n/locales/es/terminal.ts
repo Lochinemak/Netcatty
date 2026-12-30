@@ -327,6 +327,8 @@ export const esTerminalMessages: Messages = {
   'cloudSync.gate.title': 'Sincronización cifrada de extremo a extremo',
   'cloudSync.gate.desc':
     'Tus datos se cifran localmente antes de sincronizarse. Los proveedores de la nube nunca ven tus datos en texto plano. Configura una clave maestra para habilitar la sincronización segura.',
+  'cloudSync.gate.start': 'Configurar clave maestra',
+  'cloudSync.gate.intro': 'Protege tus servidores, claves y scripts antes de sincronizarlos entre dispositivos.',
   'cloudSync.gate.masterKey': 'Clave maestra',
   'cloudSync.gate.confirmMasterKey': 'Confirmar clave maestra',
   'cloudSync.gate.placeholder': 'Ingresa una contraseña segura',
@@ -480,8 +482,7 @@ export const esTerminalMessages: Messages = {
   'cloudSync.localBackups.desc': 'Netcatty conserva puntos de restauración locales antes de los cambios de versión de la app y antes de las restauraciones de la bóveda.',
   'cloudSync.localBackups.folderWarning': 'Esta carpeta por sí sola no es una copia de seguridad completa y portátil. Eliminar o vaciar el perfil de la aplicación (userData) puede impedir la lectura de estos puntos de restauración.',
   'cloudSync.localBackups.retentionTitle': 'Retención de copias de seguridad',
-  'cloudSync.localBackups.retentionDesc': 'Elige cuántas copias de seguridad locales debe conservar Netcatty.',
-  'cloudSync.localBackups.maxCount': 'Copias máximas',
+  'cloudSync.localBackups.retentionDesc': 'Elige cuántas copias recientes conservar. Al guardar, se eliminarán las más antiguas que superen el límite.',
   'cloudSync.localBackups.maxSaved': 'Retención de copia guardada: {count}',
   'cloudSync.localBackups.maxInvalid': 'Ingresa un número entre 1 y 100.',
   'cloudSync.localBackups.empty': 'Aún no hay copias de seguridad locales.',
@@ -643,6 +644,10 @@ export const esTerminalMessages: Messages = {
   'keychain.export.scriptPlaceholder': 'Script de exportación...',
   'keychain.export.missingCredentials':
     'El host no tiene contraseña ni clave guardadas. Primero agrega credenciales de contraseña al host.',
+  'keychain.export.missingPublicKey':
+    'Esta clave no tiene clave pública. Ábrela en Editar, pega la clave pública y vuelve a intentar Exportar y adjuntar.',
+  'keychain.export.missingPublicKeyNote':
+    'Esta clave no tiene clave pública. Pégala en el editor de claves antes de exportar.',
   'keychain.export.successTitle': 'Exportación exitosa',
   'keychain.export.successMessage': 'Clave pública exportada y adjuntada a {host}',
   'keychain.export.failedTitle': 'Falló la exportación',
@@ -744,9 +749,11 @@ export const esTerminalMessages: Messages = {
   'tabs.logPrefix': 'Registro:',
   'tabs.logLocal': 'Local',
   'tabs.copyTab': 'Copiar pestaña',
+  'tabs.addSessionToWorkspace': 'Añadir sesión al espacio de trabajo',
   'tabs.duplicateSession': 'Duplicar sesión',
   'tabs.copyTabToNewWindow': 'Copiar pestaña a una nueva ventana',
   'tabs.copyTabToNewWindowFailed': 'No se pudo abrir la pestaña en una nueva ventana',
+  'tabs.convertToWorkspace': 'Convertir en espacio de trabajo',
   'tabs.closeOthers': 'Cerrar las demás',
   'tabs.closeToLeft': 'Cerrar pestañas a la izquierda',
   'tabs.closeToRight': 'Cerrar pestañas a la derecha',

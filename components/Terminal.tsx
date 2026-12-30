@@ -74,7 +74,7 @@ import {
 import { listPasswordPromptFillCandidates } from "../domain/passwordPromptAssist";
 import { useTerminalBackend } from "../application/state/useTerminalBackend";
 import {
-  TERMINAL_AUTO_RECONNECT_DELAY_MS,
+  getTerminalAutoReconnectDelayMs,
   canAttemptTerminalAutoReconnect,
   shouldAutoReconnectAfterExit,
   shouldContinueAutoReconnectAfterFailure,
@@ -180,7 +180,7 @@ import {
   isIdleShellReadyForCommandInjection,
   isShellPromptReadyForInsertion,
 } from "../domain/terminalCommandInjectionReady";
-import { detectPrompt } from "./terminal/autocomplete/promptDetector";
+import { detectPrompt, getPromptLineTextAfterCursor } from "./terminal/autocomplete/promptDetector";
 import type { SensitiveInputActiveRef } from "./terminal/autocomplete/terminalAutocompletePrompt";
 import {
   applyUserCursorPreference,
@@ -232,8 +232,10 @@ import { readActiveTerminalBufferTextRange } from "./terminal/terminalContextBuf
 import {
   applyAuthoritativeHibernateSnapshot,
   appendHibernatePendingBuffer,
+  compressHibernateSnapshot,
   isTerminalAlternateScreenActive,
   readTerminalHibernateContext,
+  resolveHibernateWakeHistoryAsync,
   resolveTerminalSnapshotCapture,
   serializeTerminalForHibernate,
 } from "./terminal/terminalHibernateRuntime";
@@ -535,6 +537,8 @@ const TerminalComponent: React.FC<TerminalProps> = ({
   const softHiddenRef = useRef(false);
   const hasRuntimeRef = useRef(false);
   const hibernateSnapshotRef = useRef("");
+  const hibernateCompressedSnapshotRef = useRef<Uint8Array | null>(null);
+  const hibernateCompressionGenRef = useRef(0);
   const hibernateViewportSnapshotRef = useRef("");
   const hibernateScrollbackSnapshotRef = useRef("");
   const hibernateContextSnapshotRef = useRef("");
@@ -633,22 +637,37 @@ const TerminalComponent: React.FC<TerminalProps> = ({
   const onTerminalDataCaptureRef = useRef(onTerminalDataCapture);
   const onSessionExitRef = useRef(onSessionExit);
   const commandBufferRef = useRef<string>("");
-  useEffect(() => registerTerminalCommandInjectionReadyReader(sessionId, (options) => {
-    const term = termRef.current;
-    if (!term) return false;
-    const prompt = detectPrompt(term);
-    const readiness = {
-      sensitiveInputActive: passwordPromptActiveRef.current,
-      hasLiveTerminal: true,
-      alternateScreenActive: isTerminalAlternateScreenActive(term),
-      isAtPrompt: prompt.isAtPrompt,
-      userInputLength: prompt.userInput.length,
-      pendingTypedInputLength: commandBufferRef.current.length,
-    };
-    return options?.allowDraft
-      ? isShellPromptReadyForInsertion(readiness)
-      : isIdleShellReadyForCommandInjection(readiness);
-  }), [sessionId]);
+  useEffect(() => registerTerminalCommandInjectionReadyReader(
+    sessionId,
+    (options) => {
+      const term = termRef.current;
+      if (!term) return false;
+      const prompt = detectPrompt(term);
+      const readiness = {
+        sensitiveInputActive: passwordPromptActiveRef.current,
+        hasLiveTerminal: true,
+        alternateScreenActive: isTerminalAlternateScreenActive(term),
+        isAtPrompt: prompt.isAtPrompt,
+        userInputLength: prompt.userInput.length,
+        pendingTypedInputLength: commandBufferRef.current.length,
+        afterCursorInputLength: getPromptLineTextAfterCursor(term).trim().length,
+      };
+      return options?.allowDraft
+        ? isShellPromptReadyForInsertion(readiness)
+        : isIdleShellReadyForCommandInjection(readiness);
+    },
+    () => {
+      const term = termRef.current;
+      if (!term) return null;
+      const prompt = detectPrompt(term);
+      if (!prompt.isAtPrompt) return null;
+      return {
+        promptText: prompt.promptText,
+        userInput: prompt.userInput,
+        pendingTypedInput: commandBufferRef.current,
+      };
+    },
+  ), [sessionId]);
   const promptLineBreakStateRef = useRef<PromptLineBreakState>(createPromptLineBreakState());
   const [hasMouseTracking, setHasMouseTracking] = useState(false);
   const mouseTrackingRef = useRef(false);
@@ -699,7 +718,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
   isRendererActiveRef.current = isRendererActive;
   const pendingOutputScrollRef = useRef(false);
   const reflowReadingPositionRef = useRef(createTerminalReflowReadingPosition());
-  const lastFittedSizeRef = useRef<{ width: number; height: number } | null>(null);
+  const lastFittedSizeRef = useRef<{ width: number; height: number; dpr?: number } | null>(null);
   const fontWeightFixupDoneRef = useRef(false);
 
   const captureTerminalLogData = useCallback((data: string) => {
@@ -1010,6 +1029,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
   } | null>(null);
   const [isConnectionAwaitingUserInput, setIsConnectionAwaitingUserInput] = useState(false);
   const [isConnectionPastTcpDial, setIsConnectionPastTcpDial] = useState(false);
+  const [isWaitingForAutoReconnect, setIsWaitingForAutoReconnect] = useState(false);
   const [reconnectNoticeMessage, setReconnectNoticeMessage] = useState<string | null>(null);
 
   // pendingUploadEntries removed - drag-drop uploads now handled by SftpSidePanel
@@ -1528,6 +1548,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
       clearTimeout(autoReconnectTimerRef.current);
       autoReconnectTimerRef.current = null;
     }
+    setIsWaitingForAutoReconnect(false);
     if (options?.stopLoop !== false) {
       autoReconnectLoopActiveRef.current = false;
       autoReconnectAttemptRef.current = 0;
@@ -1562,16 +1583,17 @@ const TerminalComponent: React.FC<TerminalProps> = ({
     // Observe popups display an existing backend; the hidden owner remains the
     // sole authority for reconnecting or replacing that session.
     if (attachExistingSession) return false;
+    const latestTerminalSettings = terminalSettingsRef.current;
     const shouldSchedule = trigger?.evt
       ? shouldAutoReconnectAfterExit({
         evt: trigger.evt,
         host,
-        terminalSettings,
+        terminalSettings: latestTerminalSettings,
         hasEverConnected: hasEverConnectedRef.current,
       })
       : shouldContinueAutoReconnectAfterFailure({
         host,
-        terminalSettings,
+        terminalSettings: latestTerminalSettings,
         loopActive: autoReconnectLoopActiveRef.current,
       });
 
@@ -1589,23 +1611,28 @@ const TerminalComponent: React.FC<TerminalProps> = ({
 
     autoReconnectAttemptRef.current += 1;
     const attempt = autoReconnectAttemptRef.current;
-    const seconds = Math.round(TERMINAL_AUTO_RECONNECT_DELAY_MS / 1000);
+    const delayMs = getTerminalAutoReconnectDelayMs(latestTerminalSettings);
+    const seconds = delayMs / 1000;
     const scheduledMessage = t("terminal.progress.autoReconnectScheduled", { seconds, attempt });
     setReconnectNoticeMessage(scheduledMessage);
 
     setError(null);
     setShowLogs(true);
     setIsDisconnectedDialogDismissed(false);
+    setIsWaitingForAutoReconnect(true);
     setProgressLogs((prev) => [...prev, scheduledMessage]);
     updateStatus("connecting");
 
     autoReconnectTimerRef.current = setTimeout(() => {
       autoReconnectTimerRef.current = null;
+      setIsWaitingForAutoReconnect(false);
       startReconnectRef.current?.("auto");
-    }, TERMINAL_AUTO_RECONNECT_DELAY_MS);
+    }, delayMs);
 
     return true;
-  }, [attachExistingSession, host, setProgressLogs, t, terminalSettings, updateStatus]);
+  }, [attachExistingSession, host, setProgressLogs, t, updateStatus]);
+  const scheduleAutoReconnectRef = useRef(scheduleAutoReconnect);
+  scheduleAutoReconnectRef.current = scheduleAutoReconnect;
 
   const prepareRestoredReconnect = useCallback(() => {
     suppressHostStartupCommandRef.current = shouldSuppressHostStartupCommandOnReconnect(
@@ -1742,8 +1769,16 @@ const TerminalComponent: React.FC<TerminalProps> = ({
             snapshot = serializeAddonRef.current.serialize() || "";
           } else if (hibernatedRef.current || softHiddenRef.current) {
             // Hibernate path: live xterm is torn down; use retained snapshot.
+            const retainedHistory = await resolveHibernateWakeHistoryAsync({
+              snapshot: hibernateSnapshotRef.current,
+              compressedSnapshot: hibernateCompressedSnapshotRef.current,
+              viewportSnapshot: hibernateViewportSnapshotRef.current,
+              scrollbackSnapshot: hibernateScrollbackSnapshotRef.current,
+              pendingBuffer: "",
+              alternateScreen: hibernateAlternateScreenRef.current,
+            });
             snapshot = [
-              hibernateSnapshotRef.current || "",
+              retainedHistory || "",
               hibernatePendingBufferRef.current || "",
             ].join("");
           }
@@ -1829,6 +1864,10 @@ const TerminalComponent: React.FC<TerminalProps> = ({
           xtermRuntimeRef.current?.cursorLineHighlighter.refresh({ force: true });
           try { term.scrollToBottom?.(); } catch { /* ignore */ }
         } else if (hibernatedRef.current || softHiddenRef.current) {
+          if (typeof hibernateCompressedSnapshotRef !== "undefined") {
+            hibernateCompressionGenRef.current += 1;
+            hibernateCompressedSnapshotRef.current = null;
+          }
           applyAuthoritativeHibernateSnapshot({
             snapshot: hibernateSnapshotRef,
             viewportSnapshot: hibernateViewportSnapshotRef,
@@ -2054,6 +2093,8 @@ const TerminalComponent: React.FC<TerminalProps> = ({
     hibernatedRef.current = false;
     softHiddenRef.current = false;
     hibernateSnapshotRef.current = "";
+    hibernateCompressionGenRef.current += 1;
+    hibernateCompressedSnapshotRef.current = null;
     hibernateViewportSnapshotRef.current = "";
     hibernateScrollbackSnapshotRef.current = "";
     hibernateContextSnapshotRef.current = "";
@@ -2067,9 +2108,28 @@ const TerminalComponent: React.FC<TerminalProps> = ({
   const forceCloseHibernatedSession = useCallback(() => {
     let pendingCapture: void | Promise<void>;
     if (!terminalDataCapturedRef.current) {
-      const hibernatedData = hibernateSnapshotRef.current + hibernatePendingBufferRef.current;
-      if (hibernatedData) {
-        pendingCapture = handleTerminalDataCaptureOnce(sessionId, hibernatedData);
+      const compressed = hibernateCompressedSnapshotRef.current;
+      const pending = hibernatePendingBufferRef.current;
+      if (compressed && compressed.byteLength > 0 && !hibernateSnapshotRef.current) {
+        const snapshotPayload = {
+          snapshot: "",
+          compressedSnapshot: compressed,
+          viewportSnapshot: hibernateViewportSnapshotRef.current,
+          scrollbackSnapshot: hibernateScrollbackSnapshotRef.current,
+          pendingBuffer: "",
+          alternateScreen: hibernateAlternateScreenRef.current,
+        };
+        pendingCapture = resolveHibernateWakeHistoryAsync(snapshotPayload).then((history) => {
+          const hibernatedData = history + pending;
+          if (hibernatedData) {
+            return handleTerminalDataCaptureOnce(sessionId, hibernatedData);
+          }
+        });
+      } else {
+        const hibernatedData = hibernateSnapshotRef.current + pending;
+        if (hibernatedData) {
+          pendingCapture = handleTerminalDataCaptureOnce(sessionId, hibernatedData);
+        }
       }
     }
     disposeDataRef.current?.();
@@ -2230,9 +2290,9 @@ const TerminalComponent: React.FC<TerminalProps> = ({
           exitMessage,
         );
       onSessionExitRef.current?.(sessionId, evt);
-      scheduleAutoReconnect({ evt });
+      scheduleAutoReconnectRef.current({ evt });
     });
-  }, [host.hostname, host.label, observeTerminalInputPrompt, onTerminalBell, scheduleAutoReconnect, sessionId, terminalBackend]);
+  }, [host.hostname, host.label, observeTerminalInputPrompt, onTerminalBell, sessionId, terminalBackend]);
 
   const clearHibernateRetry = useCallback(() => {
     if (hibernateRetryTimerRef.current === null) return;
@@ -2263,6 +2323,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
   const applyHibernateSnapshot = useCallback((
     snapshot: {
       snapshot: string;
+      compressedSnapshot?: Uint8Array | null;
       viewportSnapshot: string;
       scrollbackSnapshot: string;
       contextSnapshot?: string;
@@ -2271,12 +2332,29 @@ const TerminalComponent: React.FC<TerminalProps> = ({
       alternateScreen: boolean;
     },
   ) => {
-    hibernateSnapshotRef.current = snapshot.snapshot;
+    hibernateCompressionGenRef.current += 1;
+    if (snapshot.compressedSnapshot && snapshot.compressedSnapshot.byteLength > 0) {
+      hibernateCompressedSnapshotRef.current = snapshot.compressedSnapshot;
+      hibernateSnapshotRef.current = "";
+      hibernateScrollbackSnapshotRef.current = "";
+    } else {
+      hibernateCompressedSnapshotRef.current = null;
+      hibernateSnapshotRef.current = snapshot.snapshot;
+      hibernateScrollbackSnapshotRef.current = snapshot.snapshot ? "" : snapshot.scrollbackSnapshot;
+    }
     hibernateViewportSnapshotRef.current = snapshot.viewportSnapshot;
-    hibernateScrollbackSnapshotRef.current = snapshot.scrollbackSnapshot;
-    hibernateContextSnapshotRef.current = snapshot.contextSnapshot ?? "";
-    hibernateContextViewportSnapshotRef.current = snapshot.contextViewportSnapshot ?? "";
-    hibernateContextScrollbackSnapshotRef.current = snapshot.contextScrollbackSnapshot ?? "";
+    const contextViewport = snapshot.contextViewportSnapshot ?? "";
+    const contextScrollback = snapshot.contextScrollbackSnapshot ?? "";
+    const contextFull = snapshot.contextSnapshot ?? "";
+    // Avoid retaining a duplicate full-scrollback plain-text string when
+    // buildTerminalContextSnapshotText already reconstructs it from scrollback + viewport.
+    const isRedundantFullContext =
+      Boolean(contextScrollback)
+      && Boolean(contextViewport)
+      && contextFull === `${contextScrollback}\n${contextViewport}`;
+    hibernateContextSnapshotRef.current = isRedundantFullContext ? "" : contextFull;
+    hibernateContextViewportSnapshotRef.current = contextViewport;
+    hibernateContextScrollbackSnapshotRef.current = contextScrollback;
     hibernateAlternateScreenRef.current = snapshot.alternateScreen;
   }, []);
 
@@ -2356,6 +2434,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
         preferWasm: resolveHibernatePreferWasmSerialize(terminalSettingsRef.current),
         prepare: () => xtermRuntimeRef.current?.keywordHighlighter.prepareForSerialization()
           ?? Promise.resolve(),
+        compress: false,
       },
     );
 
@@ -2367,6 +2446,8 @@ const TerminalComponent: React.FC<TerminalProps> = ({
     }
 
     applyHibernateSnapshot(snapshot);
+    const compressionGen = hibernateCompressionGenRef.current;
+    const rawSnapshotToCompress = hibernateSnapshotRef.current;
     isBootActiveRef.current = false;
     const connectedBackendId = hibernateStatus === "connected" ? backendId : null;
     if (connectedBackendId) {
@@ -2381,6 +2462,22 @@ const TerminalComponent: React.FC<TerminalProps> = ({
       beginHibernatedSessionListeners(connectedBackendId);
     }
     hibernatedRef.current = true;
+    // Compress the retained snapshot only after the live runtime is detached
+    // and incoming output is safely routed to hibernatePendingBufferRef.
+    if (rawSnapshotToCompress) {
+      void compressHibernateSnapshot(rawSnapshotToCompress).then((compressed) => {
+        if (
+          compressed
+          && compressed.byteLength > 0
+          && hibernatedRef.current
+          && hibernateCompressionGenRef.current === compressionGen
+          && hibernateSnapshotRef.current === rawSnapshotToCompress
+        ) {
+          hibernateCompressedSnapshotRef.current = compressed;
+          hibernateSnapshotRef.current = "";
+        }
+      });
+    }
     // Hibernation rebuilds the autofill controller on wake; drop any open
     // picker so it cannot stay visible against a non-pending controller.
     setPasswordPickerState(null);
@@ -2804,7 +2901,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
       clearTerminalCwd();
       pluginTerminalLifecycle.onSessionExited(evt.exitCode);
       onSessionExitRef.current?.(closedSessionId, evt);
-      scheduleAutoReconnect({ evt });
+      scheduleAutoReconnectRef.current({ evt });
     },
     onTerminalDataCapture: handleTerminalDataCaptureOnce,
     onTerminalOutput: (chunk: string, meta?: TerminalSessionDataMeta) => {
@@ -3212,9 +3309,13 @@ const TerminalComponent: React.FC<TerminalProps> = ({
       return;
     }
 
+    const dpr = typeof window !== "undefined" && typeof window.devicePixelRatio === "number" && window.devicePixelRatio > 0
+      ? window.devicePixelRatio
+      : 1;
+
     if (!options?.force) {
       const lastSize = lastFittedSizeRef.current;
-      if (lastSize && lastSize.width === width && lastSize.height === height) {
+      if (lastSize && lastSize.width === width && lastSize.height === height && (lastSize.dpr ?? 1) === dpr) {
         autocompleteRepositionRef.current?.();
         return;
       }
@@ -3339,7 +3440,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
           }
         }
 
-        lastFittedSizeRef.current = { width, height };
+        lastFittedSizeRef.current = { width, height, dpr };
         // addon-fit 0.11 clears the renderer before resizing, which can show
         // as a one-frame WebGL blink during layout changes. Resize directly
         // using the proposed dimensions to preserve the existing behavior
@@ -4010,6 +4111,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
       reconnectPreparationTokenRef.current !== null
       || reconnectWakeInFlightRef.current
     ) return;
+    setIsWaitingForAutoReconnect(false);
     setManualReconnectActive(mode === "manual");
     if (mode === "manual") terminalReconnectRegistry.setActive(sessionId, true);
     const reconnectAttemptMessage = mode === "auto"
@@ -4322,6 +4424,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
     resolvedLoginUsername: dragDropSftpHost === host ? resolvedLoginUsername : dragDropSftpHost.username,
     resolvedSudoPassword: dragDropSudoPassword,
     isLocalConnection,
+    shellType,
     isNetworkDevice,
     onOpenSftp,
     resolveSftpInitialPath,
@@ -4871,6 +4974,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
 
     const getPayload = (): TerminalHibernateWakePayload => ({
       snapshot: hibernateSnapshotRef.current,
+      compressedSnapshot: hibernateCompressedSnapshotRef.current,
       viewportSnapshot: hibernateViewportSnapshotRef.current || hibernateSnapshotRef.current,
       scrollbackSnapshot: hibernateScrollbackSnapshotRef.current,
       pendingBuffer: hibernatePendingBufferRef.current,
@@ -4881,6 +4985,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
       sessionId,
       sessionConnected,
       snapshotChars: hibernateSnapshotRef.current.length,
+      compressedBytes: hibernateCompressedSnapshotRef.current?.byteLength ?? 0,
       viewportChars: hibernateViewportSnapshotRef.current.length,
       scrollbackChars: hibernateScrollbackSnapshotRef.current.length,
       pendingChars: hibernatePendingBufferRef.current.length,
@@ -4926,6 +5031,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
     softHiddenRef,
     hibernatePendingBufferRef,
     hibernateSnapshotRef,
+    hibernateCompressedSnapshotRef,
     hibernateViewportSnapshotRef,
     hibernateScrollbackSnapshotRef,
     hibernateContextSnapshotRef,
@@ -4938,7 +5044,7 @@ const TerminalComponent: React.FC<TerminalProps> = ({
     onWake: wakeFromHibernateRuntime,
   });
 
-  useTerminalEffects({ isPromptSecurityAlternateScreenActive, CONNECTION_TIMEOUT, Error, XTERM_PERFORMANCE_CONFIG, applyUserCursorPreference, applyUserCursorWidthPreference, shouldApplyUserCursorPreference, snapshotUserCursorPreference, auth, autocompleteCloseRef, autocompleteInputRef, autocompleteKeyEventRef, autocompleteRepositionRef, captureTerminalLogData, chainHosts: resolvedChainHosts, chainProgress, clearTerminalCwd, commandBufferRef, connectionLogBufferRef, containerRef, createPromptLineBreakState, createReplaySafeTerminalLogSanitizer, createXTermRuntime, deferTerminalResizeRef, disableTerminalFontZoomRef, effectiveFontSize, effectiveFontWeight, effectiveTheme, error, executeSnippetCommand, finalizeTerminalLogData, fitAddonRef, fontFamilyId, fontSize, fontWeightFixupDoneRef, forceCloseHibernatedSession, forceSyncRenderAfterResize, handleOsc52ReadRequest, handleTerminalDataCaptureOnce, hasConnectedRef, hasRuntimeRef, host, hotkeySchemeRef, hibernatedRef, identities, inWorkspace, isBootActiveRef, bootEpochRef, isBroadcastEnabledRef, broadcastPasswordBypassRef, isComposeBarOpen: effectiveComposeBarOpen, isConnectionAwaitingUserInput, isConnectionPastTcpDial, isFocusMode, isFocused, isLocalConnection, isNetworkDevice, isResizing: deferTerminalResize, isRestoringSelectionRef, isSearchOpen, isSerialConnection, isVisible, isVisibleRef, keyBindingsRef, keys, kittyKeyboardProtocolEnabledForSession, knownCwdRef, lastFittedSizeRef, lastToastedErrorRef, logger, mouseTrackingRef, needsHostKeyVerification, onBroadcastInputRef, onBroadcastInterruptPriorityChange, onCommandExecuted, onCommandSubmitted: cwdAwareOnCommandSubmitted, onCommandSettled: onCommandSubmitted, onHotkeyActionRef, onOpenExternalError, onOutputTriggerUserInputRef: noteOutputTriggerUserInputRef, onPluginRuntimeCwdChange: pluginAwareOnRuntimeCwdChange, onSnippetShortkeyRef, onSnippetExecutorChange, onTerminalCwdChange, onTerminalTitleChange, onTerminalBell, onTerminalFontSizeChange, paneLayoutKey, passwordPromptActiveRef, pendingAuthRef, pendingOutputScrollRef, pluginDecorationRefreshRef, pluginDecorationRules, pluginDecorationRulesRef, pluginTerminalLifecycle, pluginTerminalProviderRevision, isPluginTerminalProviderAvailable, requestPluginTerminalProviders, prepareRestoredReconnect, prepareInitialCwdIntent, prevIsResizingRef, promptLineBreakStateRef, resizeSession, resolveHostAuth, resolvedFontFamily, safeFit, scriptRecorderRef: recorderRef, searchAddonRef, serialConfig, serialLineBufferRef, serializeAddonRef, sessionId, sessionRef, sessionStarters, setError, setHasMouseTracking, setIsCancelling, setIsDisconnectedDialogDismissed, requestSearchFocus, setNeedsHostKeyVerification, setPendingHostKeyInfo, setPendingHostKeyRequestId, setProgressLogs, setProgressValue, setShowLogs, setStatus, setConnectionDeadlineAt, shellType, shouldEnableNativeUserInputAutoScroll, shouldProbeSessionCwd, shouldStartTerminalBackend, vaultInitialized, attachExistingSession, attachAuthorization, attachHomeWebContentsIdRef, snippetsRef, splitResizeActive: isResizing, status, statusRef, sudoAutofillRef, t, teardown, telnetLocalEchoRef, termRef, terminalAltKeyOptions, terminalBackend, terminalContextActionsRef, terminalCwdTracker, terminalDataCapturedRef, terminalLogSanitizerRef, terminalOutputHistory: terminalOutputHistoryRef.current, terminalSettings, terminalSettingsRef, terminalTitleRef, toHostKeyInfo, toast, updateStatus, useEffect, useLayoutEffect, workspaceId, xtermRuntimeRef, zmodem, zmodemToastedRef, restoreState });
+  useTerminalEffects({ isPromptSecurityAlternateScreenActive, CONNECTION_TIMEOUT, Error, XTERM_PERFORMANCE_CONFIG, applyUserCursorPreference, applyUserCursorWidthPreference, shouldApplyUserCursorPreference, snapshotUserCursorPreference, auth, autocompleteCloseRef, autocompleteInputRef, autocompleteKeyEventRef, autocompleteRepositionRef, captureTerminalLogData, chainHosts: resolvedChainHosts, chainProgress, clearTerminalCwd, commandBufferRef, connectionLogBufferRef, containerRef, createPromptLineBreakState, createReplaySafeTerminalLogSanitizer, createXTermRuntime, deferTerminalResizeRef, disableTerminalFontZoomRef, effectiveFontSize, effectiveFontWeight, effectiveTheme, error, executeSnippetCommand, finalizeTerminalLogData, fitAddonRef, fontFamilyId, fontSize, fontWeightFixupDoneRef, forceCloseHibernatedSession, forceSyncRenderAfterResize, handleOsc52ReadRequest, handleTerminalDataCaptureOnce, hasConnectedRef, hasRuntimeRef, host, hotkeySchemeRef, hibernatedRef, identities, inWorkspace, isBootActiveRef, bootEpochRef, isBroadcastEnabledRef, broadcastPasswordBypassRef, isComposeBarOpen: effectiveComposeBarOpen, isConnectionAwaitingUserInput, isConnectionPastTcpDial, isWaitingForAutoReconnect, isFocusMode, isFocused, isLocalConnection, isNetworkDevice, isResizing: deferTerminalResize, isRestoringSelectionRef, isSearchOpen, isSerialConnection, isVisible, isVisibleRef, keyBindingsRef, keys, kittyKeyboardProtocolEnabledForSession, knownCwdRef, lastFittedSizeRef, lastToastedErrorRef, logger, mouseTrackingRef, needsHostKeyVerification, onBroadcastInputRef, onBroadcastInterruptPriorityChange, onCommandExecuted, onCommandSubmitted: cwdAwareOnCommandSubmitted, onCommandSettled: onCommandSubmitted, onHotkeyActionRef, onOpenExternalError, onOutputTriggerUserInputRef: noteOutputTriggerUserInputRef, onPluginRuntimeCwdChange: pluginAwareOnRuntimeCwdChange, onSnippetShortkeyRef, onSnippetExecutorChange, onTerminalCwdChange, onTerminalTitleChange, onTerminalBell, onTerminalFontSizeChange, paneLayoutKey, passwordPromptActiveRef, pendingAuthRef, pendingOutputScrollRef, pluginDecorationRefreshRef, pluginDecorationRules, pluginDecorationRulesRef, pluginTerminalLifecycle, pluginTerminalProviderRevision, isPluginTerminalProviderAvailable, requestPluginTerminalProviders, prepareRestoredReconnect, prepareInitialCwdIntent, prevIsResizingRef, promptLineBreakStateRef, resizeSession, resolveHostAuth, resolvedFontFamily, safeFit, scriptRecorderRef: recorderRef, searchAddonRef, serialConfig, serialLineBufferRef, serializeAddonRef, sessionId, sessionRef, sessionStarters, setError, setHasMouseTracking, setIsCancelling, setIsDisconnectedDialogDismissed, requestSearchFocus, setNeedsHostKeyVerification, setPendingHostKeyInfo, setPendingHostKeyRequestId, setProgressLogs, setProgressValue, setShowLogs, setStatus, setConnectionDeadlineAt, shellType, shouldEnableNativeUserInputAutoScroll, shouldProbeSessionCwd, shouldStartTerminalBackend, vaultInitialized, attachExistingSession, attachAuthorization, attachHomeWebContentsIdRef, snippetsRef, splitResizeActive: isResizing, status, statusRef, sudoAutofillRef, t, teardown, telnetLocalEchoRef, termRef, terminalAltKeyOptions, terminalBackend, terminalContextActionsRef, terminalCwdTracker, terminalDataCapturedRef, terminalLogSanitizerRef, terminalOutputHistory: terminalOutputHistoryRef.current, terminalSettings, terminalSettingsRef, terminalTitleRef, toHostKeyInfo, toast, updateStatus, useEffect, useLayoutEffect, workspaceId, xtermRuntimeRef, zmodem, zmodemToastedRef, restoreState });
 
   return (
     <>

@@ -445,6 +445,8 @@ export const esVaultMessages: Messages = {
   'sftp.encoding.auto': 'Auto',
   'sftp.encoding.utf8': 'UTF-8',
   'sftp.encoding.gb18030': 'GB18030',
+  'sftp.goBack': 'Ir atrás',
+  'sftp.goForward': 'Ir adelante',
   'sftp.goHome': 'Ir al inicio',
   'sftp.goRoot': 'Ir a la raíz',
   'sftp.folderName': 'Nombre de la carpeta',
@@ -532,6 +534,9 @@ export const esVaultMessages: Messages = {
 
   // SFTP File Opener
   'sftp.context.copyPath': 'Copiar ruta del archivo',
+  'sftp.context.insertPathToTerminal': 'Insertar ruta en la terminal',
+  'sftp.context.cdInTerminal': 'Abrir en la terminal (cd)',
+  'sftp.terminal.insertBlockedUnsafeQuote': 'No se puede insertar la ruta mientras el cursor de la terminal esté dentro de una comilla o secuencia de escape sin cerrar',
   'sftp.context.openWithDefault': 'Abrir con la aplicación predeterminada del sistema',
   'sftp.context.openWith': 'Abrir con...',
   'sftp.context.edit': 'Editar',
@@ -639,6 +644,10 @@ export const esVaultMessages: Messages = {
   'settings.sftp.defaultViewMode.listDesc': 'Muestra los archivos en una lista plana del directorio actual',
   'settings.sftp.defaultViewMode.tree': 'Vista de árbol',
   'settings.sftp.defaultViewMode.treeDesc': 'Muestra los archivos en una estructura de árbol jerárquica',
+  'settings.sftp.treeFolderDoubleClick': 'Doble clic en carpetas (vista de árbol)',
+  'settings.sftp.treeFolderDoubleClick.desc': 'Elige qué ocurre al hacer doble clic en una carpeta en la vista de árbol de SFTP. Hacer clic en la flecha siempre expande o contrae en su lugar.',
+  'settings.sftp.treeFolderDoubleClick.navigate': 'Entrar en el directorio',
+  'settings.sftp.treeFolderDoubleClick.expand': 'Expandir o contraer en su lugar',
 
   'sftp.autoSync.success': 'Archivo sincronizado con el remoto: {fileName}',
   'sftp.autoSync.error': 'No se pudo sincronizar el archivo: {error}',
@@ -1091,6 +1100,8 @@ export const esVaultMessages: Messages = {
   'localShell.field.shellResolved': 'Ejecuta {command}',
   'localShell.field.startDir': 'Directorio de inicio',
   'localShell.field.startDirPlaceholder': 'Heredar directorio inicial global (personal si no se configura)',
+  'localShell.field.startupCommandPlaceholder': 'Comando para ejecutar al iniciar la shell (p. ej., npm run dev)',
+  'localShell.field.startupCommandDesc': 'Se ejecuta automáticamente cuando la shell local inicia en el directorio configurado.',
   'localShell.saveAndConnect': 'Guardar y conectar',
 
   'hostDetails.plugin.title': 'Conexión de plugin',

@@ -27,6 +27,7 @@ import {
   type SftpDirectoryTraversalBudget,
 } from "../../../domain/sftpDirectoryCheckpoint";
 import {
+  expectedDirectoryReplaceStage,
   isMissingDirectoryReplacePathError,
   promoteDirectoryReplaceStage as promoteDirectoryReplacePaths,
 } from "./directoryReplacePromotion";
@@ -134,6 +135,11 @@ export type OpenTransferSftpSessionOptions = {
    * credentials. When false, try sourceSessionId first (shared transport).
    */
   dedicated?: boolean;
+  /**
+   * Connect-time jump-host snapshots. When set, this session dials through the
+   * pinned chain the pane connected with, not the live (possibly edited) chain.
+   */
+  jumpHosts?: Host[];
 };
 
 /**
@@ -160,6 +166,7 @@ export async function openTransferSftpSession(
       identities: [...deps.identities],
       knownHosts: deps.knownHosts ? [...deps.knownHosts] : undefined,
       terminalSettings: deps.terminalSettings,
+      jumpHostsOverride: options?.jumpHosts,
     });
     // Shared transport path: open an SFTP channel on the already-authenticated
     // terminal connection. The transport registry lease keeps the conn alive
@@ -899,12 +906,6 @@ async function collectDirectoryResumeFiles(
       joinTransferTargetPath(destRoot, relativePath)
     )),
   };
-}
-
-/** Atomically promote a replace-mode staged directory to the final target path. */
-function expectedDirectoryReplaceStage(parent: Pick<TransferTask, "id" | "targetPath">): string {
-  const safeId = String(parent.id).replace(/[^A-Za-z0-9_-]/g, "_");
-  return `${parent.targetPath}.netcatty-${safeId}.part`;
 }
 
 function assertSafeDirectoryReplaceStage(parent: TransferTask): void {

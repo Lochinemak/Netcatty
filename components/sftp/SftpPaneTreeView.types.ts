@@ -2,10 +2,12 @@ import type { SftpFileEntry } from '../../types';
 import type { SftpPane } from '../../application/state/sftp/types';
 import type { SftpTransferSource } from './SftpContext';
 import type { UseSftpPaneSortingResult } from '../../application/state/sftp/useSftpPaneSorting';
+import type { SftpTreeFolderDoubleClickBehavior } from '../../domain/sftpTreeFolderDoubleClick';
 
 export interface SftpPaneTreeViewProps {
   pane: SftpPane;
   side: 'left' | 'right';
+  isPaneFocused?: boolean;
   onPrepareSelection: () => void;
   onLoadChildren: (path: string) => Promise<SftpFileEntry[]>;
   onMoveEntriesToPath: (sourcePaths: string[], targetPath: string) => Promise<void>;
@@ -33,6 +35,9 @@ export interface SftpPaneTreeViewProps {
   onUploadExternalFiles?: (dataTransfer: DataTransfer, targetPath?: string) => Promise<void>;
   onUploadExternalFileList?: (fileList: FileList, targetPath?: string) => Promise<void>;
   onUploadExternalFolder?: (targetPath?: string) => Promise<void>;
+  onInsertPathToTerminal?: (path: string) => void;
+  onCdInTerminal?: (dirPath: string) => void;
   sorting: UseSftpPaneSortingResult;
   reloadRequest: { token: number; paths?: string[]; full?: boolean };
+  folderDoubleClickBehavior?: SftpTreeFolderDoubleClickBehavior;
 }

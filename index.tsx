@@ -13,18 +13,18 @@ import '@fontsource/space-grotesk/700.css';
 import '@fontsource/jetbrains-mono/400.css';
 import '@fontsource/jetbrains-mono/500.css';
 import '@fontsource/jetbrains-mono/600.css';
-import App from './App';
 import { installAutoCorrectionGuard } from './infrastructure/textInputAutoCorrection';
 import { installInactiveWindowAnimationPause } from './infrastructure/windowActivityAnimations';
 import { AppLockGate } from './components/AppLockGate';
 import { loadLocaleMessages } from './application/i18n/messages';
-import { DEFAULT_UI_LOCALE, resolveSupportedLocale } from './infrastructure/config/i18n';
+import { resolveDefaultUiLocale } from './infrastructure/config/i18n';
 import { STORAGE_KEY_UI_LANGUAGE } from './infrastructure/config/storageKeys';
 import { localStorageAdapter } from './infrastructure/persistence/localStorageAdapter';
 
 // Startup timeline marks (see electron/perfTrace.cjs); visible in DevTools too.
 performance.mark('netcatty:renderer:entry-evaluated');
 
+const LazyApp = lazy(() => import('./App'));
 const LazySettingsPage = lazy(() => import('./components/SettingsPage'));
 const LazyTrayPanel = lazy(() => import('./components/TrayPanel'));
 const LazyTerminalPopupPage = lazy(() => import('./components/TerminalPopupPage'));
@@ -267,18 +267,22 @@ const renderApp = () => {
     root.render(
       <StrictMode>
         <AppLockGate settingsOptions={settingsOptions}>
-          {({ settings, appLock }) => <App settings={settings} appLock={appLock} />}
+          {({ settings, appLock }) => (
+            <Suspense fallback={null}>
+              <LazyApp settings={settings} appLock={appLock} />
+            </Suspense>
+          )}
         </AppLockGate>
       </StrictMode>
     );
   }
 };
 
-// Load the saved UI language before the first render (only English ships in
+// Load the resolved UI language before the first render (only English ships in
 // the startup chunk), so no window flashes English first. Render regardless
 // if the dictionary fails to load; I18nProvider retries and falls back to en.
 void loadLocaleMessages(
-  resolveSupportedLocale(localStorageAdapter.readString(STORAGE_KEY_UI_LANGUAGE) || DEFAULT_UI_LOCALE),
+  resolveDefaultUiLocale(localStorageAdapter.readString(STORAGE_KEY_UI_LANGUAGE)),
 )
   .catch(() => {})
   .finally(() => {

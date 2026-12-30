@@ -6,11 +6,13 @@ import {
   DebouncedBackupMirror,
   isMissingOrCorruptSessionsStore,
   mergeImportedSessions,
+  planAiSessionsImport,
   parseBackupSessions,
   readLiveSessionsArray,
   shouldRestoreFromBackup,
 } from './aiSessionsBackup';
 import { prepareRestoredSessions, pruneSessionsForStorage } from './aiStateSnapshots';
+import { mergeAiSessionLists } from '../../domain/syncMerge';
 
 function makeSession(id: string, updatedAt = 1_000): AISession {
   return {
@@ -23,6 +25,31 @@ function makeSession(id: string, updatedAt = 1_000): AISession {
     updatedAt,
   } as never;
 }
+
+test('JSON import combines different turns while keeping the local scope and reporting actual changes', () => {
+  const chat = { ...makeSession('chat'), externalSessionId: 'local-thread',
+    messages: [{ id: 'local', role: 'user' as const, timestamp: 1, content: 'Local turn' }] };
+  const imported = { ...makeSession('chat', 2_000), scope: { type: 'terminal' as const, targetId: 'elsewhere' },
+    messages: [{ id: 'archive', role: 'user' as const, timestamp: 2, content: 'Backup turn' }] };
+  const older = { ...chat, updatedAt: chat.updatedAt - 1 };
+  assert.equal(planAiSessionsImport([chat], [older], 'merge', () => false).changes.size, 0);
+  const plan = planAiSessionsImport([chat], [imported, makeSession('new'), makeSession('busy')], 'merge', id => id === 'busy');
+  assert.deepEqual([...plan.changes].sort(), [['chat', 'merged'], ['new', 'added']]);
+  assert.equal(plan.importCount, 3);
+  assert.deepEqual(plan.sessions[0].messages.map(message => message.id), ['local', 'archive']);
+  assert.deepEqual(plan.sessions[0].scope, chat.scope);
+  assert.deepEqual(plan.resetNativeSessions, ['chat']);
+  assert.equal(plan.sessions[0].externalSessionId, undefined);
+});
+
+test('explicit replacement syncs the archive transcript even against a newer old-generation copy', () => {
+  const archive = makeSession('chat', 100);
+  const live = { ...makeSession('chat', 200), messages: [{ id: 'after', role: 'user' as const, timestamp: 200, content: 'Later' }] };
+  const plan = planAiSessionsImport([live], [archive], 'replace', () => false);
+  assert.deepEqual([...plan.changes], [['chat', 'replaced']]);
+  assert.ok(plan.sessions[0].historyReset?.id);
+  assert.deepEqual(mergeAiSessionLists<AISession>([live], plan.sessions)[0].messages, []);
+});
 
 test('isMissingOrCorruptSessionsStore distinguishes missing or corrupt stores from valid arrays', () => {
   assert.equal(isMissingOrCorruptSessionsStore(null), true);
@@ -136,6 +163,52 @@ test('DebouncedBackupMirror flushNow writes the pending payload immediately', ()
   // A second flush with nothing pending is a no-op.
   mirror.flushNow();
   assert.deepEqual(writes, ['{"gen":1}']);
+});
+
+test('DebouncedBackupMirror defers lazy serializer execution until debounce timer or flushNow fires', async () => {
+  const writes: string[] = [];
+  const serialized: number[] = [];
+  const mirror = new DebouncedBackupMirror((json) => writes.push(json), 15);
+
+  mirror.schedule(() => {
+    serialized.push(1);
+    return '{"gen":1}';
+  });
+  mirror.schedule(() => {
+    serialized.push(2);
+    return '{"gen":2}';
+  });
+  // Neither producer runs synchronously during burst scheduling.
+  assert.deepEqual(serialized, []);
+  assert.deepEqual(writes, []);
+
+  await new Promise((resolve) => setTimeout(resolve, 35));
+  // Only the final producer in the burst is invoked when the timer fires.
+  assert.deepEqual(serialized, [2]);
+  assert.deepEqual(writes, ['{"gen":2}']);
+
+  // flushNow invokes only the pending lazy producer immediately; reset discards without calling it.
+  mirror.schedule(() => {
+    serialized.push(3);
+    return '{"gen":3}';
+  });
+  mirror.schedule(() => {
+    serialized.push(4);
+    return '{"gen":4}';
+  });
+  assert.deepEqual(serialized, [2]);
+  mirror.flushNow();
+  assert.deepEqual(serialized, [2, 4]);
+  assert.deepEqual(writes, ['{"gen":2}', '{"gen":4}']);
+
+  mirror.schedule(() => {
+    serialized.push(5);
+    return '{"gen":5}';
+  });
+  mirror.reset();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.deepEqual(serialized, [2, 4]);
+  assert.deepEqual(writes, ['{"gen":2}', '{"gen":4}']);
 });
 
 test('readLiveSessionsArray treats non-array JSON as empty (corrupt)', () => {

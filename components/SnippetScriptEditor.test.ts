@@ -13,7 +13,7 @@ const codeEditorSource = readFileSync(
 
 test('snippet editing uses the Monaco editor in both inline and expanded layouts', () => {
   assert.doesNotMatch(snippetEditorSource, /CodeTextarea/);
-  assert.equal(snippetEditorSource.match(/<ScriptCodeEditor\s/g)?.length, 2);
+  assert.equal(snippetEditorSource.match(/<LazyScriptCodeEditor\s/g)?.length, 2);
   assert.equal(snippetEditorSource.match(/language="shell"/g)?.length, 2);
   assert.equal(snippetEditorSource.match(/placeholder=\{placeholder\}/g)?.length, 2);
 });
@@ -42,8 +42,8 @@ test('dialog submit handlers ignore shortcuts already handled by Monaco', () => 
   assert.match(tmuxSource, /if \(e\.defaultPrevented\) return/);
 });
 
-test('visual placeholder is hidden from assistive technology', () => {
-  assert.match(codeEditorSource, /<span\s+aria-hidden/);
+test('visual placeholder delegates alignment to Monaco placeholder option', () => {
+  assert.match(codeEditorSource, /placeholder,/);
 });
 
 test('script code editor restores Electron clipboard paste for Cmd/Ctrl+V and native right-click', () => {

@@ -21,6 +21,42 @@ export const isRemoteDesktopHost = (host?: { protocol?: string } | null): boolea
   isRemoteDesktopProtocol(host?.protocol)
 );
 
+export type EditableHostProtocol = 'ssh' | 'rdp' | 'vnc' | 'telnet';
+
+export const getHostEnabledProtocols = (
+  host?: Pick<import('./models').Host, 'protocol' | 'telnetEnabled' | 'protocols'> & {
+    rdpConfig?: { enabled?: boolean };
+    vncConfig?: { enabled?: boolean };
+  } | null,
+): EditableHostProtocol[] => {
+  if (!host) return [];
+  if (
+    host.protocol === 'local' ||
+    host.protocol === 'serial' ||
+    (typeof host.protocol === 'string' && host.protocol.startsWith('plugin:'))
+  ) {
+    return [];
+  }
+  const enabled: EditableHostProtocol[] = [];
+  const hasSsh =
+    !host.protocol ||
+    host.protocol === 'ssh' ||
+    host.protocol === 'mosh' ||
+    host.protocol === 'et' ||
+    Boolean(host.protocols?.some((p) => p.protocol === 'ssh' && p.enabled));
+  if (hasSsh) enabled.push('ssh');
+  if (host.protocol === 'rdp' || host.rdpConfig?.enabled === true) enabled.push('rdp');
+  if (host.protocol === 'vnc' || host.vncConfig?.enabled === true) enabled.push('vnc');
+  if (
+    host.protocol === 'telnet' ||
+    host.telnetEnabled === true ||
+    Boolean(host.protocols?.some((p) => p.protocol === 'telnet' && p.enabled))
+  ) {
+    enabled.push('telnet');
+  }
+  return enabled;
+};
+
 /** Port to dial: the host's own port, else the protocol's well-known one. */
 export const resolveRemoteDesktopPort = (
   protocol: RemoteDesktopProtocol,

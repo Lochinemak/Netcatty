@@ -1,8 +1,11 @@
-import { MonitorPanels } from './MonitorPanels';
 import { MonitorNavButton } from './MonitorNavButton';
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { Combobox } from "../ui/combobox";
 import React, { useCallback } from "react";
+
+const LazyMonitorPanels = React.lazy(() =>
+  import("./MonitorPanels").then((mod) => ({ default: mod.MonitorPanels })),
+);
 import { deleteVaultKey } from "../../application/defaultKeyPassphrases";
 import { VaultGroupDeletionConfirmationChangedError } from "../../application/state/useVaultGroupDeletion";
 import { usePluginImporterCommit } from "../../application/state/usePluginImporterCommit";
@@ -132,6 +135,106 @@ function VaultConnectionLogsSection({
   );
 }
 
+export function useVaultSidebarResize({
+  effectiveSidebarWidth,
+  minWidth,
+  maxWidth,
+  setSidebarWidth,
+  handleSidebarWidthCommit,
+  setIsSidebarResizing,
+}: {
+  effectiveSidebarWidth: number;
+  minWidth: number;
+  maxWidth: number;
+  setSidebarWidth: (width: number) => void;
+  handleSidebarWidthCommit: (width: number) => void;
+  setIsSidebarResizing: (resizing: boolean) => void;
+}) {
+  const resizeCleanupRef = React.useRef<(() => void) | null>(null);
+
+  React.useEffect(() => () => resizeCleanupRef.current?.(), []);
+
+  return React.useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      event.preventDefault();
+      event.stopPropagation();
+      resizeCleanupRef.current?.();
+
+      const startX = event.clientX;
+      const startWidth = effectiveSidebarWidth;
+      const previousCursor = document.body.style.cursor;
+      const previousUserSelect = document.body.style.userSelect;
+
+      setIsSidebarResizing(true);
+      document.body.style.cursor = "col-resize";
+      document.body.style.userSelect = "none";
+
+      const clampWidth = (value: number) =>
+        Math.max(minWidth, Math.min(maxWidth, value));
+
+      let rafId: number | null = null;
+      let pendingWidth: number | null = null;
+
+      const cancelPendingFrame = () => {
+        if (rafId !== null) {
+          window.cancelAnimationFrame?.(rafId);
+          rafId = null;
+        }
+        pendingWidth = null;
+      };
+
+      const handlePointerMove = (moveEvent: PointerEvent) => {
+        const nextWidth = clampWidth(startWidth + moveEvent.clientX - startX);
+        if (typeof window.requestAnimationFrame !== "function") {
+          setSidebarWidth(nextWidth);
+          return;
+        }
+        pendingWidth = nextWidth;
+        if (rafId !== null) return;
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          if (pendingWidth !== null) {
+            const committedWidth = pendingWidth;
+            pendingWidth = null;
+            setSidebarWidth(committedWidth);
+          }
+        });
+      };
+
+      const cleanup = () => {
+        resizeCleanupRef.current = null;
+        cancelPendingFrame();
+        setIsSidebarResizing(false);
+        document.body.style.cursor = previousCursor;
+        document.body.style.userSelect = previousUserSelect;
+        window.removeEventListener("pointermove", handlePointerMove);
+        window.removeEventListener("pointerup", handlePointerUp);
+        window.removeEventListener("pointercancel", handlePointerUp);
+      };
+
+      const handlePointerUp = (upEvent: PointerEvent) => {
+        cleanup();
+        const nextWidth = clampWidth(startWidth + upEvent.clientX - startX);
+        setSidebarWidth(nextWidth);
+        handleSidebarWidthCommit(nextWidth);
+      };
+
+      resizeCleanupRef.current = cleanup;
+      window.addEventListener("pointermove", handlePointerMove);
+      window.addEventListener("pointerup", handlePointerUp);
+      window.addEventListener("pointercancel", handlePointerUp);
+    },
+    [
+      effectiveSidebarWidth,
+      handleSidebarWidthCommit,
+      maxWidth,
+      minWidth,
+      setIsSidebarResizing,
+      setSidebarWidth,
+    ],
+  );
+}
+
 export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
   const {
     Activity,
@@ -203,6 +306,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
     handleEditHost,
     handleEditTag,
     handleExportHosts,
+    handleExportSshConfig,
     handleHostConnect,
     handleImportFileSelected,
     handleNewHost,
@@ -462,6 +566,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
   const [isSidebarResizing, setIsSidebarResizing] = React.useState(false);
   const keyListRef = React.useRef(keys);
   keyListRef.current = keys;
+  const hostSearchInputRef = React.useRef<HTMLInputElement>(null);
   const newHostActionsRef = React.useRef<HTMLDivElement>(null);
   const sessionActionsRef = React.useRef<HTMLDivElement>(null);
   const { handlePluginPreviewCommit, getPluginPreviewAnalysis } =
@@ -504,44 +609,14 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
     },
     [onUpdateKeys],
   );
-  const handleSidebarResizeStart = React.useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => {
-      event.preventDefault();
-      event.stopPropagation();
-
-      const startX = event.clientX;
-      const startWidth = effectiveSidebarWidth;
-      const previousCursor = document.body.style.cursor;
-      const previousUserSelect = document.body.style.userSelect;
-
-      setIsSidebarResizing(true);
-      document.body.style.cursor = "col-resize";
-      document.body.style.userSelect = "none";
-
-      const clampWidth = (value: number) =>
-        Math.max(sidebarMinWidth, Math.min(sidebarMaxWidth, value));
-
-      const handlePointerMove = (moveEvent: PointerEvent) => {
-        setSidebarWidth(clampWidth(startWidth + moveEvent.clientX - startX));
-      };
-      const handlePointerUp = (upEvent: PointerEvent) => {
-        const nextWidth = clampWidth(startWidth + upEvent.clientX - startX);
-        setSidebarWidth(nextWidth);
-        handleSidebarWidthCommit(nextWidth);
-        setIsSidebarResizing(false);
-        document.body.style.cursor = previousCursor;
-        document.body.style.userSelect = previousUserSelect;
-        window.removeEventListener("pointermove", handlePointerMove);
-        window.removeEventListener("pointerup", handlePointerUp);
-        window.removeEventListener("pointercancel", handlePointerUp);
-      };
-
-      window.addEventListener("pointermove", handlePointerMove);
-      window.addEventListener("pointerup", handlePointerUp);
-      window.addEventListener("pointercancel", handlePointerUp);
-    },
-    [effectiveSidebarWidth, handleSidebarWidthCommit, setSidebarWidth],
-  );
+  const handleSidebarResizeStart = useVaultSidebarResize({
+    effectiveSidebarWidth,
+    minWidth: sidebarMinWidth,
+    maxWidth: sidebarMaxWidth,
+    setSidebarWidth,
+    handleSidebarWidthCommit,
+    setIsSidebarResizing,
+  });
 
   React.useEffect(() => {
     if (!isHostAsideOpen) return;
@@ -878,19 +953,34 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
               dataSection="vault-hosts-header"
             >
               <VaultHeaderSearch
+                ref={hostSearchInputRef}
                 placeholder={t("vault.hosts.search.placeholder")}
                 className="flex-1"
                 inputClassName={cn(
+                  search && "pr-12",
                   isSearchQuickConnect &&
-                    "border-primary/50 ring-1 ring-primary/20",
+                    "pr-16 border-primary/50 ring-1 ring-primary/20",
                 )}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 onKeyDown={handleSearchKeyDown}
                 rightAdornment={
-                  isSearchQuickConnect ? (
-                    <Zap size={14} className="text-primary" />
-                  ) : null
+                  search && (
+                    <div className="flex items-center gap-1">
+                      {isSearchQuickConnect && <Zap size={14} className="text-primary" />}
+                      <button
+                        type="button"
+                        aria-label={t("common.clear")}
+                        className="grid size-6 cursor-pointer place-items-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
+                        onClick={() => {
+                          setSearch("");
+                          hostSearchInputRef.current?.focus();
+                        }}
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                  )
                 }
               />
               <Button
@@ -1067,6 +1157,16 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                       onClick={handleExportHosts}
                     >
                       <Download size={14} className="shrink-0" /> {t("vault.hosts.export")}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      className="group justify-start gap-2.5"
+                      onClick={handleExportSshConfig}
+                    >
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-sky-500/12 text-sky-500 group-hover:bg-current/15 group-hover:text-current">
+                        <Download size={13} />
+                      </span>
+                      {t("vault.hosts.export.sshConfig")}
                     </Button>
                   </DropdownContent>
                 </Dropdown>
@@ -1438,7 +1538,16 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                 </Suspense>
               </LazyLoadBoundary>
             )}
-            {currentSection === "monitor" && <MonitorPanels hosts={hosts} customGroups={customGroups} onConnect={onConnect} />}
+            {currentSection === "monitor" && (
+              <LazyLoadBoundary
+                name="Monitor"
+                resetKey="monitor"
+              >
+                <Suspense fallback={<VaultSectionLoading />}>
+                  <LazyMonitorPanels hosts={hosts} customGroups={customGroups} onConnect={onConnect} />
+                </Suspense>
+              </LazyLoadBoundary>
+            )}
             {currentSection === "port" && (
               <LazyLoadBoundary
                 name="Port forwarding"

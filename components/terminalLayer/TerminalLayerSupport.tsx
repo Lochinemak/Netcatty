@@ -54,8 +54,13 @@ import type { ResolvedAppearance, TerminalAppearanceHostScope } from '../../doma
 import type { TerminalSidePanelAutoOpenTab } from '../../domain/terminalSidePanelAutoOpen';
 import type { SidePanelTool } from '../../domain/sidePanelLayout';
 import {
-  resolveMagnifiedChromeBorderWidth,
+  getWorkspacePaneOuterEdges,
+  PANE_MAGNIFICATION_DURATION_MS,
+  resolveNextMagnifiedSurfaceBounds,
+  resolvePaneMagnificationLayoutGeometry,
   resolvePaneMagnificationStyle,
+  shouldAnimatePaneMagnificationTransition,
+  type MagnifiedSurfaceBounds,
   type PaneMagnificationController,
   type PaneMagnificationTarget,
 } from '../../domain/paneMagnification';
@@ -586,6 +591,19 @@ const AIChatPanelsHostInner: React.FC<AIChatPanelsHostProps> = ({
     return next;
   }, [workspaces, appTerminalSessions]);
 
+  // Rebind resolves the destination workspace title from live state so the
+  // chat's name snapshot always reflects its actual binding.
+  const rebindSessionScopeWithSnapshot = useCallback((
+    sessionId: string,
+    scope: { type: 'terminal' | 'workspace'; targetId: string; hostIds?: string[] },
+  ) => aiConfig.rebindSessionScope(
+    sessionId,
+    scope,
+    scope.type === 'workspace'
+      ? (workspaces ?? []).find((workspace) => workspace.id === scope.targetId)?.title
+      : undefined,
+  ), [aiConfig, workspaces]);
+
   useEffect(() => {
     if (!pendingTerminalSelection) return;
     if (consumedTerminalSelectionRequestIds.has(pendingTerminalSelection.requestId)) {
@@ -656,7 +674,9 @@ const AIChatPanelsHostInner: React.FC<AIChatPanelsHostProps> = ({
                     undoLastTurnInSession={aiConfig.undoLastTurnInSession}
                     deleteSession={aiConfig.deleteSession}
                     updateSessionTitle={aiConfig.updateSessionTitle}
-                    rebindSessionScope={aiConfig.rebindSessionScope}
+                    autoTitleSession={aiConfig.autoTitleSession}
+                    regenerateSessionTitle={aiConfig.regenerateSessionTitle}
+                    rebindSessionScope={rebindSessionScopeWithSnapshot}
                     exportSessionsBackup={aiConfig.exportSessionsBackup}
                     importSessionsBackup={aiConfig.importSessionsBackup}
                     updateSessionExternalSessionId={aiConfig.updateSessionExternalSessionId}
@@ -685,6 +705,7 @@ const AIChatPanelsHostInner: React.FC<AIChatPanelsHostProps> = ({
                     commandTimeout={aiConfig.commandTimeout}
                     responseIdleTimeout={aiConfig.responseIdleTimeout}
                     maxIterations={aiConfig.maxIterations}
+                    toolOutputMaxChars={aiConfig.toolOutputMaxChars}
                     webSearchConfig={aiConfig.webSearchConfig}
                     quickMessages={aiConfig.quickMessages}
                     scopeType={context.scopeType}
@@ -720,6 +741,7 @@ export const AIChatPanelsHost = memo(AIChatPanelsHostInner, aiChatPanelsHostAreE
 AIChatPanelsHost.displayName = 'AIChatPanelsHost';
 
 export interface TerminalLayerProps {
+  isVaultInitialized?: boolean;
   hosts: Host[];
   portForwardingRules?: import('../../domain/models').PortForwardingRule[];
   customGroups: string[];
@@ -859,6 +881,7 @@ interface TerminalPaneProps {
   splitVerticalHandlersRef: React.MutableRefObject<Map<string, () => void>>;
   resolveSessionAppearance: (hostScope: TerminalAppearanceHostScope) => ResolvedAppearance;
   hostMap: Map<string, Host>;
+  isVaultInitialized?: boolean;
   keys: SSHKey[];
   identities: Identity[];
   snippets: Snippet[];
@@ -999,6 +1022,7 @@ const terminalPanePropsAreEqual = (
   prev.splitHorizontalHandlersRef === next.splitHorizontalHandlersRef &&
   prev.splitVerticalHandlersRef === next.splitVerticalHandlersRef &&
   getPaneAppearanceThemeId(prev) === getPaneAppearanceThemeId(next) &&
+  prev.isVaultInitialized === next.isVaultInitialized &&
   prev.keys === next.keys &&
   prev.identities === next.identities &&
   prev.snippets === next.snippets &&
@@ -1346,6 +1370,7 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
   splitVerticalHandlersRef,
   resolveSessionAppearance,
   hostMap,
+  isVaultInitialized,
   keys,
   identities,
   snippets,
@@ -1508,6 +1533,14 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
   }, [deferPaneLayoutUpdate, isFocusedPane, isFocusMode, isSplitViewVisible, isVisible, livePaneLayoutKey]);
 
   const paneLayoutKey = paneLayoutKeyRef.current;
+  const workspacePaneCount = layoutWorkspace ? collectSessionIds(layoutWorkspace.root).length : 0;
+  const hasMultipleWorkspacePanes = inActiveWorkspace && !isFocusMode && workspacePaneCount > 1;
+  const paneOuterEdges = useMemo(
+    () => (hasMultipleWorkspacePanes
+      ? getWorkspacePaneOuterEdges(layoutWorkspace?.root, session.id)
+      : { left: false, right: false, top: false, bottom: false }),
+    [hasMultipleWorkspacePanes, layoutWorkspace?.root, session.id],
+  );
   const isMagnified = isVisible
     && magnifiedPane?.target.kind === 'terminal'
     && magnifiedPane.target.sessionId === session.id
@@ -1515,41 +1548,80 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
   const isCoveredByMagnification = isVisible
     && magnifiedPane?.tabId === (activeWorkspaceId ?? session.id)
     && !isMagnified;
-  const [magnifiedSurfaceBounds, setMagnifiedSurfaceBounds] = useState<{
-    left: number;
-    top: number;
-    width: number;
-    height: number;
-  } | null>(null);
+  const [magnifiedSurfaceBounds, setMagnifiedSurfaceBounds] = useState<MagnifiedSurfaceBounds | null>(null);
+  const prevMagnificationTransitionRef = useRef({
+    isVisible,
+    isMagnified,
+  });
   useLayoutEffect(() => {
+    const prev = prevMagnificationTransitionRef.current;
+    prevMagnificationTransitionRef.current = { isVisible, isMagnified };
+    const shouldAnimate = shouldAnimatePaneMagnificationTransition({
+      wasVisible: prev.isVisible,
+      isVisible,
+      wasMagnified: prev.isMagnified,
+      isMagnified,
+    });
     if (!isMagnified) {
-      setMagnifiedSurfaceBounds(null);
-      return undefined;
+      if (!isVisible || !shouldAnimate) {
+        setMagnifiedSurfaceBounds(null);
+        return undefined;
+      }
+      // Keep the geometry transition and stacking level through restore.
+      const timerId = window.setTimeout(
+        () => setMagnifiedSurfaceBounds(null),
+        PANE_MAGNIFICATION_DURATION_MS + 50,
+      );
+      return () => window.clearTimeout(timerId);
     }
     const pane = paneElementRef.current;
     const surface = pane?.closest<HTMLElement>('[data-section="terminal-workspace"]');
-    if (!surface) return undefined;
-    const update = () => {
+    // The direct parent is the relative split layout container, even while
+    // the pane is fixed (offsetParent would be null during a quick re-zoom).
+    const layoutParent = pane?.parentElement;
+    if (!surface || !layoutParent) return undefined;
+    const update = (animate: boolean) => {
       const bounds = surface.getBoundingClientRect();
-      setMagnifiedSurfaceBounds({
+      const origin = layoutParent.getBoundingClientRect();
+      if (animate && pane && pane.style.position !== 'fixed') {
+        const geometry = {
+          left: pane.style.left,
+          top: pane.style.top,
+          width: pane.style.width,
+          height: pane.style.height,
+        };
+        if (Object.values(geometry).some((value) => value.endsWith('%'))) {
+          // Commit parent-resolved pixels while still absolute. Flush layout
+          // before switching to fixed so the transition starts from these px,
+          // rather than re-resolving the old percentages against the viewport.
+          Object.assign(pane.style, resolvePaneMagnificationLayoutGeometry(geometry, origin));
+          pane.getBoundingClientRect();
+        }
+      }
+      setMagnifiedSurfaceBounds((current) => resolveNextMagnifiedSurfaceBounds(current, {
         left: bounds.left,
         top: bounds.top,
         width: bounds.width,
         height: bounds.height,
-      });
+        layoutOrigin: { left: origin.left, top: origin.top, width: origin.width, height: origin.height },
+        animate,
+      }));
     };
-    update();
+    update(shouldAnimate);
     if (typeof ResizeObserver === 'undefined') return undefined;
-    const observer = new ResizeObserver(update);
+    const observer = new ResizeObserver(() => update(false));
     observer.observe(surface);
     return () => observer.disconnect();
-  }, [isMagnified]);
+  }, [isMagnified, isVisible]);
   const magnifiedDevicePixelRatio = typeof window === 'undefined' ? 1 : (window.devicePixelRatio || 1);
+  const animateMagnification = !isMagnified || (magnifiedSurfaceBounds?.animate ?? true);
   const style: React.CSSProperties = resolvePaneMagnificationStyle(
     layoutStyle,
     isMagnified && !!magnifiedSurfaceBounds,
     magnifiedSurfaceBounds,
     magnifiedDevicePixelRatio,
+    magnifiedSurfaceBounds?.layoutOrigin,
+    animateMagnification,
   );
 
   useLayoutEffect(() => {
@@ -1703,20 +1775,18 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
       data-session-id={session.id}
       data-section="terminal-split-pane"
       data-focused={isFocusedPane ? 'true' : undefined}
+      data-multi-pane={hasMultipleWorkspacePanes ? 'true' : undefined}
+      data-magnified={magnifiedSurfaceBounds ? 'true' : undefined}
+      data-workspace-corner-bl={paneOuterEdges.left && paneOuterEdges.bottom ? 'true' : undefined}
+      data-workspace-corner-br={paneOuterEdges.right && paneOuterEdges.bottom ? 'true' : undefined}
       inert={isVisible && !isCoveredByMagnification ? undefined : true}
       className={cn(
         "absolute bg-background",
         inActiveWorkspace && "workspace-pane",
         isVisible && "z-10",
-        isMagnified && magnifiedSurfaceBounds && "overflow-hidden rounded-md border shadow-2xl animate-in fade-in zoom-in-95 duration-150",
+        magnifiedSurfaceBounds && "overflow-hidden rounded-md shadow-2xl [clip-path:inset(0_round_0.375rem)]",
       )}
-      style={{
-        ...style,
-        borderColor: isMagnified && magnifiedSurfaceBounds ? sessionAppearanceTheme.colors.cursor : undefined,
-        borderWidth: isMagnified && magnifiedSurfaceBounds
-          ? resolveMagnifiedChromeBorderWidth(magnifiedDevicePixelRatio)
-          : undefined,
-      }}
+      style={style}
       tabIndex={-1}
       onClick={handlePaneClick}
       onFocusCapture={handlePaneClick}
@@ -1764,6 +1834,7 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
         sessionId={session.id}
         workspaceId={session.workspaceId}
         restoreState={session.restoreState}
+        vaultInitializedOverride={isVaultInitialized}
         pendingInitialCwd={session.pendingInitialCwd}
         shellType={session.shellType}
         lastCwd={session.lastCwd}
@@ -1834,6 +1905,18 @@ const TerminalPane: React.FC<TerminalPaneProps> = memo(({
         onDetachDragEnd={inActiveWorkspace ? handleDetachDragEnd : undefined}
       />
       )}
+      {magnifiedSurfaceBounds && (
+        <div
+          aria-hidden="true"
+          data-section="pane-magnification-stroke"
+          className="pointer-events-none absolute inset-0 z-50"
+          style={{
+            boxSizing: 'border-box',
+            border: '1px solid hsl(var(--primary))',
+            borderRadius: 'inherit',
+          }}
+        />
+      )}
     </div>
   );
 }, terminalPanePropsAreEqual);
@@ -1861,6 +1944,7 @@ interface TerminalPanesHostProps {
   splitVerticalHandlersRef: React.MutableRefObject<Map<string, () => void>>;
   resolveSessionAppearance: (hostScope: TerminalAppearanceHostScope) => ResolvedAppearance;
   hostMap: Map<string, Host>;
+  isVaultInitialized?: boolean;
   keys: SSHKey[];
   identities: Identity[];
   snippets: Snippet[];
@@ -1957,6 +2041,7 @@ const terminalPanesHostPropsAreEqual = (
   if (prev.splitVerticalHandlersRef !== next.splitVerticalHandlersRef) return false;
   if (prev.resolveSessionAppearance !== next.resolveSessionAppearance) return false;
   if (prev.hostMap !== next.hostMap) return false;
+  if (prev.isVaultInitialized !== next.isVaultInitialized) return false;
   if (prev.keys !== next.keys) return false;
   if (prev.identities !== next.identities) return false;
   if (prev.snippets !== next.snippets) return false;

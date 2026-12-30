@@ -245,11 +245,17 @@ export function flushQueuedTrayPanelConnectHostsImpl(getCtx: AppContextGetter) {
 }
 
 export function handleGlobalHotkeyKeyDownImpl(getCtx: AppContextGetter, e: KeyboardEvent) {
-  const { HOTKEY_DEBUG, closeTabKeyStr, executeHotkeyAction, hotkeyScheme, keyBindings, matchesKeyBinding } = getCtx();
+  const { HOTKEY_DEBUG, executeHotkeyAction, hotkeyScheme, keyBindings, matchesKeyBinding } = getCtx();
 {
     const isMac = hotkeyScheme === 'mac';
+    // Secondary chords added in Settings share the action of their default
+    // binding, so every "is this action's shortcut?" check must scan all of them.
+    const matchesActionHotkey = (action: string): boolean => keyBindings.some((binding) => (
+      binding.action === action
+      && matchesKeyBinding(e, isMac ? binding.mac : binding.pc, isMac)
+    ));
     const target = e.target as HTMLElement;
-    const isCloseTabHotkey = closeTabKeyStr ? matchesKeyBinding(e, closeTabKeyStr, isMac) : false;
+    const isCloseTabHotkey = matchesActionHotkey('closeTab');
     const dialogHotkeyScope = target.closest?.('[data-hotkey-close-tab="true"]');
 
     if (isCloseTabHotkey && dialogHotkeyScope) {
@@ -276,15 +282,9 @@ export function handleGlobalHotkeyKeyDownImpl(getCtx: AppContextGetter, e: Keybo
       target instanceof HTMLElement &&
       !!target.closest?.(".xterm, .xterm-helper-textarea, .xterm-screen, .xterm-viewport");
 
-    const quickSwitchBinding = keyBindings.find((binding) => binding.action === 'quickSwitch');
-    const quickSwitchKeyStr = quickSwitchBinding ? (isMac ? quickSwitchBinding.mac : quickSwitchBinding.pc) : null;
-    const isQuickSwitchHotkey = quickSwitchKeyStr ? matchesKeyBinding(e, quickSwitchKeyStr, isMac) : false;
-    const paneZoomBinding = keyBindings.find((binding) => binding.action === 'togglePaneZoom');
-    const paneZoomKeyStr = paneZoomBinding ? (isMac ? paneZoomBinding.mac : paneZoomBinding.pc) : null;
-    const isPaneZoomHotkey = paneZoomKeyStr ? matchesKeyBinding(e, paneZoomKeyStr, isMac) : false;
-    const hostTreeBinding = keyBindings.find((binding) => binding.action === 'toggleHostTree');
-    const hostTreeKeyStr = hostTreeBinding ? (isMac ? hostTreeBinding.mac : hostTreeBinding.pc) : null;
-    const isHostTreeHotkey = hostTreeKeyStr ? matchesKeyBinding(e, hostTreeKeyStr, isMac) : false;
+    const isQuickSwitchHotkey = matchesActionHotkey('quickSwitch');
+    const isPaneZoomHotkey = matchesActionHotkey('togglePaneZoom');
+    const isHostTreeHotkey = matchesActionHotkey('toggleHostTree');
 
     if (
       (isFormElement || isMonacoElement)
@@ -334,8 +334,13 @@ export function handleGlobalHotkeyKeyDownImpl(getCtx: AppContextGetter, e: Keybo
 
       // An unavailable action must leave the chord to the terminal.
       // Broadcast keeps Ctrl/Cmd+B for tmux; the host list keeps Ctrl/Cmd+Shift+B
-      // when the sidebar cannot show. Dispatch once before consuming it.
-      if (binding.action === 'broadcast' || binding.action === 'toggleHostTree') {
+      // when the sidebar cannot show; addSessionToWorkspace keeps Ctrl/Cmd+N
+      // when no workspace tab is active. Dispatch once before consuming it.
+      if (
+        binding.action === 'broadcast'
+        || binding.action === 'toggleHostTree'
+        || binding.action === 'addSessionToWorkspace'
+      ) {
         if (executeHotkeyAction(binding.action, e) === true) {
           e.preventDefault();
           e.stopPropagation();
@@ -819,7 +824,7 @@ export async function closeTabsBatchImpl(getCtx: AppContextGetter, targetIds: st
 }
 
 export function executeHotkeyActionImpl(getCtx: AppContextGetter, action: string, e: KeyboardEvent) {
-  const { IS_DEV, MOVE_FOCUS_DEBOUNCE_MS, activeTabStore, addConnectionLogRef, canUseGlobalBroadcast, closePluginViewTab, closeSession, closeTabInFlightRef, closeWorkspace, collectSessionIds, confirmIfBusyLocalTerminal, createLocalTerminalWithCurrentShell, editorTabs, fromEditorTabId, handleOpenSettingsRef, handleRequestCloseEditorTabRef, isEditorTabId, isPluginViewTabId, isQuickSwitcherOpen, lastMoveFocusTimeRef, moveFocusInWorkspace, orderedTabs, resolveCloseIntent, resolveSnippetsShortcutIntent, sessions, setActiveTabId, setAddToWorkspaceDialog, setIsQuickSwitcherOpen, setNavigateToSection, settings, sftpPaneMagnificationRef, splitSessionWithCurrentShell, systemInfoRef, terminalPaneMagnificationRef, toEditorTabId, toggleBroadcast, toggleGlobalBroadcast, toggleHostTree, toggleScriptsSidePanelRef, toggleSidePanelRef, toggleWindowOpacity, workspaces } = getCtx();
+  const { IS_DEV, MOVE_FOCUS_DEBOUNCE_MS, activeTabStore, addConnectionLogRef, canUseGlobalBroadcast, closePluginViewTab, closeSession, closeTabInFlightRef, closeWorkspace, collectSessionIds, confirmIfBusyLocalTerminal, createLocalTerminalWithCurrentShell, editorTabs, fromEditorTabId, handleOpenSettingsRef, handleRequestCloseEditorTabRef, hostsById, isEditorTabId, isPluginViewTabId, isQuickSwitcherOpen, lastMoveFocusTimeRef, moveFocusInWorkspace, orderedTabs, reopenLastClosedTab, resolveCloseIntent, resolveSnippetsShortcutIntent, sessions, setActiveTabId, setAddToWorkspaceDialog, setIsQuickSwitcherOpen, setNavigateToSection, settings, sftpPaneMagnificationRef, splitSessionWithCurrentShell, systemInfoRef, terminalPaneMagnificationRef, toEditorTabId, toggleBroadcast, toggleGlobalBroadcast, toggleHostTree, toggleScriptsSidePanelRef, toggleSidePanelRef, toggleWindowOpacity, workspaces } = getCtx();
 {
     const shortcutTabs = buildNumberShortcutTabTargets({
       showSftpTab: settings.showSftpTab ?? true,
@@ -878,20 +883,16 @@ export function executeHotkeyActionImpl(getCtx: AppContextGetter, action: string
         const session = sessions.find((s) => s.id === currentId) ?? null;
         const workspace = workspaces.find((w) => w.id === currentId) ?? null;
 
-        const focusIsInsideTerminal = !!document.activeElement?.closest('[data-session-id]');
-
         const intent = resolveCloseIntent({
           activeTabId: currentId,
           workspace: workspace ? { id: workspace.id, focusedSessionId: workspace.focusedSessionId } : null,
           sessionForTab: session,
-          focusIsInsideTerminal,
         });
 
         closeTabInFlightRef.current = true;
         (async () => {
           try {
             switch (intent.kind) {
-              case 'closeTerminal':
               case 'closeSingleTab': {
                 const ok = await confirmIfBusyLocalTerminal([intent.sessionId]);
                 if (ok) closeSession(intent.sessionId);
@@ -935,7 +936,11 @@ export function executeHotkeyActionImpl(getCtx: AppContextGetter, action: string
                 : aliveIds[0];
               if (focusedId) {
                 const ok = await confirmIfBusyLocalTerminal([focusedId]);
-                if (ok) closeSession(focusedId);
+                if (ok) {
+                  // The pane shortcut closes the tab when only one pane remains.
+                  if (aliveIds.length === 1) closeWorkspace(workspace.id);
+                  else closeSession(focusedId);
+                }
               }
             } else if (session) {
               // Standalone session tab — close the session
@@ -965,6 +970,39 @@ export function executeHotkeyActionImpl(getCtx: AppContextGetter, action: string
         });
         break;
       }
+      case 'reopenClosedTab': {
+        const reopened = reopenLastClosedTab?.({
+          availableHostIds: hostsById ? new Set(hostsById.keys()) : undefined,
+          hostsById,
+        });
+        if (reopened && addConnectionLogRef?.current) {
+          const reopenedSessions = reopened.kind === 'session'
+            ? [reopened.session]
+            : reopened.sessions;
+          const localUsername = systemInfoRef?.current?.username ?? '';
+          const localHostname = systemInfoRef?.current?.hostname ?? '';
+          const startTime = Date.now();
+          for (const reopenedSession of reopenedSessions) {
+            addConnectionLogRef.current({
+              sessionId: reopenedSession.id,
+              hostId: reopenedSession.protocol === 'local' && reopenedSession.hostId === 'local-terminal'
+                ? ''
+                : reopenedSession.hostId,
+              hostLabel: reopenedSession.hostLabel,
+              hostname: reopenedSession.hostname,
+              username: reopenedSession.protocol === 'local'
+                ? localUsername
+                : reopenedSession.username,
+              protocol: reopenedSession.protocol || 'ssh',
+              startTime,
+              localUsername,
+              localHostname,
+              saved: false,
+            });
+          }
+        }
+        break;
+      }
       case 'openHosts':
         setActiveTabId('vault');
         break;
@@ -985,6 +1023,17 @@ export function executeHotkeyActionImpl(getCtx: AppContextGetter, action: string
         // button, but without having to open QS first.
         setAddToWorkspaceDialog({ mode: 'create' });
         break;
+      case 'addSessionToWorkspace': {
+        // Open the same append-mode picker the workspace tab context menu
+        // uses, targeting the currently active workspace. A standalone tab
+        // (or vault/settings) has no workspace to append into, so return false
+        // to leave the chord for the active surface or terminal.
+        const currentId = activeTabStore.getActiveTabId();
+        const activeWs = (workspaces ?? []).find((w) => w.id === currentId);
+        if (!activeWs || typeof setAddToWorkspaceDialog !== 'function') return false;
+        setAddToWorkspaceDialog({ mode: 'append', workspaceId: activeWs.id });
+        return true;
+      }
       case 'portForwarding':
         // Navigate to vault and open port forwarding section
         setActiveTabId('vault');

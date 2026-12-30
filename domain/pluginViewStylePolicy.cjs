@@ -1,7 +1,12 @@
 "use strict";
 
 // Plugin styles are untrusted: they are never inserted before this check.
-const cssTree = require("css-tree");
+// Loaded on first use: the parser is large and only plugin-drawn views need it.
+let cssTreeModule = null;
+function getCssTree() {
+  if (!cssTreeModule) cssTreeModule = require("css-tree");
+  return cssTreeModule;
+}
 const MAX_CSS_LENGTH = 64 * 1024;
 const MAX_AST_NODES = 20_000;
 const ALLOWED_AT_RULES = new Set(["media", "supports", "container", "keyframes", "-webkit-keyframes", "layer"]);
@@ -15,11 +20,12 @@ const ALLOWED_FUNCTIONS = new Set([
 ]);
 const DENIED_PROPERTIES = new Set(["behavior", "-moz-binding", "-webkit-app-region", "app-region"]);
 const HOST_TOKENS = new Set(["--background", "--foreground", "--muted", "--muted-foreground", "--border", "--primary", "--primary-foreground"]);
-const decode = (name) => cssTree.ident.decode(name).toLowerCase();
+const decode = (name) => getCssTree().ident.decode(name).toLowerCase();
 
 /** Returns canonical CSS only if every construct is safe for a clipped shadow root. */
 function validatePluginCss(source, context = "stylesheet") {
   if (typeof source !== "string" || source.length > MAX_CSS_LENGTH || source.includes("\0")) throw new TypeError("Invalid plugin stylesheet");
+  const cssTree = getCssTree();
   let ast;
   try { ast = cssTree.parse(source, { context, parseCustomProperty: true, positions: false }); }
   catch { throw new TypeError("Invalid plugin stylesheet"); }

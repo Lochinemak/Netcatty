@@ -294,8 +294,8 @@ export interface SyncPayload {
    * AI chat sessions (optional).
    *
    * Opt-in: only present when the user enabled `cloudSync.aiSessions`.
-   * Messages are merged append-only (never dropped), and attachment payloads
-   * are stripped — only their metadata travels.
+   * Messages merge within the same transcript generation. An explicit backup
+   * replacement starts a new generation. Only attachment metadata travels.
    */
   aiSessions?: import('../infrastructure/ai/types').AISession[];
   browserBookmarks?: import('./browserBookmark').BrowserBookmark[];
@@ -349,6 +349,7 @@ export interface SyncPayload {
     sftpAutoOpenSidebar?: boolean;
     sftpFollowTerminalCwd?: boolean;
     sftpDefaultViewMode?: 'list' | 'tree';
+    sftpTreeDoubleClickBehavior?: 'navigate' | 'expand';
     sftpGlobalBookmarks?: import('./models').SftpBookmark[];
     // Vault: show recently connected hosts
     showRecentHosts?: boolean;
@@ -388,6 +389,7 @@ export interface SyncPayload {
       commandTimeout?: number;
       responseIdleTimeout?: number;
       maxIterations?: number;
+      toolOutputMaxChars?: number;
       agentModelMap?: Record<string, string>;
       agentProviderMap?: Record<string, string>;
       agentThinkingMap?: Record<string, string>;

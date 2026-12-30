@@ -43,7 +43,7 @@ import {
   type UserSkillSlashOption,
 } from '../../infrastructure/ai/quickMessages';
 import { SlashCommandPicker } from './SlashCommandPicker';
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { createPortal } from 'react-dom';
 import type { FormEvent } from 'react';
@@ -96,9 +96,9 @@ export function replaceSlashQueryWithRename(text: string, range: { start: number
 }
 
 function formatContextTokens(tokens: number): string {
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
-  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(tokens >= 100_000 ? 0 : 1)}K`;
-  return String(Math.max(0, Math.round(tokens)));
+  if (tokens < 1_000) return String(Math.max(0, Math.round(tokens)));
+  const thousands = Math.round(tokens / 100) / 10;
+  return thousands < 1_000 ? `${thousands}K` : `${Math.round(tokens / 10_000) / 100}M`;
 }
 
 /**
@@ -117,6 +117,7 @@ export interface ProviderSwitcherConfig {
   selectedModelId?: string;
   /** Fires when the user picks a (providerId, modelId) pair. */
   onSelect: (providerId: string, modelId: string, contextWindow?: number) => void;
+  onContextWindow?: (providerId: string, modelId: string, contextWindow: number) => void;
 }
 
 type ComposerHasTextStore = {
@@ -202,6 +203,12 @@ const ComposerSendUi = React.memo(function ComposerSendUi({
 
 interface ChatInputProps {
   value: string;
+  /**
+   * Monotonic revision bumped by the parent whenever an authoritative reset
+   * (e.g. post-send draft clear) must be applied to the uncontrolled textarea
+   * even when `value` stayed equal across renders (such as `""` -> `""`).
+   */
+  valueRevision?: number;
   onChange: (value: string) => void;
   onSend: () => void;
   onCompact?: () => void;
@@ -291,6 +298,7 @@ interface ChatInputProps {
 
 const ChatInput: React.FC<ChatInputProps> = ({
   value,
+  valueRevision = 0,
   onChange,
   onSend,
   onCompact,
@@ -528,15 +536,18 @@ const ChatInput: React.FC<ChatInputProps> = ({
     textareaRef.current?.value ?? composerTextRef.current
   ), []);
 
-  useEffect(() => {
-    if (value === pushedParentTextRef.current) return;
+  const lastValueRevisionRef = useRef(valueRevision);
+  useLayoutEffect(() => {
+    const revisionChanged = valueRevision !== lastValueRevisionRef.current;
+    lastValueRevisionRef.current = valueRevision;
+    if (!revisionChanged && value === pushedParentTextRef.current) return;
     pushedParentTextRef.current = value;
     composerTextRef.current = value;
     if (textareaRef.current && textareaRef.current.value !== value) {
       textareaRef.current.value = value;
     }
     syncHasComposerText(value);
-  }, [syncHasComposerText, value]);
+  }, [syncHasComposerText, value, valueRevision]);
 
   const commitComposerText = useCallback((next: string) => {
     composerTextRef.current = next;
@@ -548,13 +559,20 @@ const ChatInput: React.FC<ChatInputProps> = ({
     onChange(next);
   }, [onChange, syncHasComposerText]);
 
+  const syncUncommittedComposerText = useCallback(() => {
+    const current = readComposerText();
+    if (current !== pushedParentTextRef.current) {
+      commitComposerText(current);
+    }
+  }, [commitComposerText, readComposerText]);
+
   const parkedRef = useRef(parked);
   useEffect(() => {
     const becameParked = parked && !parkedRef.current;
     parkedRef.current = parked;
     if (!becameParked) return;
-    commitComposerText(readComposerText());
-  }, [commitComposerText, parked, readComposerText]);
+    syncUncommittedComposerText();
+  }, [parked, syncUncommittedComposerText]);
 
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
@@ -1116,7 +1134,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
     ? COMPOSER_PROVIDER_PICKER_WIDTH
     : COMPOSER_MODEL_PICKER_WIDTH;
   const contextUsagePercent = contextUsage
-    ? Math.min(100, Math.max(0, (contextUsage.inputTokens / contextUsage.contextWindow) * 100))
+    ? Math.min(100, Math.max(0, (contextUsage.usedTokens / contextUsage.contextWindow) * 100))
     : 0;
   const contextUsageRingColor = contextUsagePercent >= 80
     ? 'stroke-red-400'
@@ -1126,9 +1144,9 @@ const ChatInput: React.FC<ChatInputProps> = ({
   const contextUsageRingOffset = CONTEXT_USAGE_RING_CIRCUMFERENCE
     * (1 - contextUsagePercent / 100);
   const contextUsageLabel = contextUsage
-    ? `${contextUsage.estimated ? '~' : ''}${t('ai.chat.contextUsage')}`
-      .replace('{used}', formatContextTokens(contextUsage.inputTokens))
-      .replace('{max}', formatContextTokens(contextUsage.contextWindow))
+    ? t('ai.chat.contextUsage', {
+      usage: `${formatContextTokens(contextUsage.usedTokens)} / ${formatContextTokens(contextUsage.contextWindow)}`,
+    })
     : '';
   const chipClassName =
     'inline-flex h-6 items-center gap-1 rounded-full px-1.5 text-[10.5px] text-foreground/72';
@@ -1295,7 +1313,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
               setAiComposerComposing(false);
               handleInputChange(e.currentTarget.value);
             }}
-            onBlur={() => commitComposerText(readComposerText())}
+            onBlur={syncUncommittedComposerText}
             onKeyDown={handleTextareaKeyDown}
             placeholder={placeholder || (isStreaming && canSteer ? t('ai.codex.steer.placeholder') : defaultPlaceholder)}
             disabled={composerDisabled}
@@ -1671,6 +1689,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                     onRefreshCatalog={!hasProviderSwitcher ? onRefreshModelCatalog : undefined}
                     allowCustomEntry={allowCustomModelEntry}
                     prefs={modelPrefs}
+                    onContextWindow={providerSwitcher?.onContextWindow}
                     onSelectProviderModel={(providerId, modelId, contextWindow) => {
                       providerSwitcher?.onSelect(providerId, modelId, contextWindow);
                       setModelPrefs(rememberComposerRecentModel(pickerScope, { providerId, modelId }));
@@ -1856,15 +1875,15 @@ function contextUsageEqual(
   if (!prev || !next) return false;
   return (
     prev.sessionId === next.sessionId
-    && prev.inputTokens === next.inputTokens
+    && prev.usedTokens === next.usedTokens
     && prev.contextWindow === next.contextWindow
-    && prev.estimated === next.estimated
   );
 }
 
 function chatInputPropsAreEqual(prev: ChatInputProps, next: ChatInputProps): boolean {
   return (
     prev.value === next.value
+    && prev.valueRevision === next.valueRevision
     && prev.onChange === next.onChange
     && prev.onSend === next.onSend
     && prev.onCompact === next.onCompact

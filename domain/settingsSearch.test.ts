@@ -83,6 +83,7 @@ test("newly indexed gated settings retain visible parent destinations in search"
     "system-network-proxy-url": "system-network-proxy-mode",
     "system-network-proxy-bypass": "system-network-proxy-mode",
     "system-app-lock-timeout": "system-app-lock",
+    "ai-chat-history-title-model": "ai-chat-history-auto-llm-title",
   };
   const hits = filterSettingsSearchCatalog("", (key) => en[key] ?? key, { limit: 500 });
   for (const [id, fallbackId] of Object.entries(fallbacks)) {
@@ -246,8 +247,12 @@ test("later-added settings retain their tab and sub-tab destinations", () => {
     ["terminal-local-shell-side-panel-auto-open", "terminal", undefined, "settings.terminal.localShellSidePanel.autoOpen"],
     ["terminal-system-manager-process-refresh-interval", "terminal", undefined, "settings.terminal.systemManager.processRefreshInterval"],
     ["ai-chat-history-message-cap", "ai", "tools", "ai.chatHistory.messageCap"],
+    ["ai-chat-history-storage-usage", "ai", "tools", "ai.chatHistory.storageUsage"],
+    ["ai-chat-history-auto-llm-title", "ai", "tools", "ai.chatHistory.autoLlmTitle"],
+    ["ai-chat-history-title-model", "ai", "tools", "ai.chatHistory.titleModel"],
     ["ai-web-search-max-results", "ai", "search", "ai.webSearch.maxResults"],
     ["ai-safety-max-iterations", "ai", "safety", "ai.safety.maxIterations"],
+    ["ai-safety-tool-output-max-chars", "ai", "safety", "ai.safety.toolOutputMaxChars"],
     ["sync-ai-sessions", "sync", "status", "cloudSync.aiSessions.title"],
     ["system-network-proxy-url", "system", undefined, "settings.system.networkProxy.url"],
   ] as const) {
@@ -322,4 +327,39 @@ test("resolveSettingsPlatform maps Electron-style platform strings", () => {
   assert.equal(resolveSettingsPlatform("Win32"), "win");
   assert.equal(resolveSettingsPlatform("Linux x86_64"), "linux");
   assert.equal(resolveSettingsPlatform(""), "linux");
+});
+test("settings search finds the SFTP tree view folder double-click option from the real locales", () => {
+  const tZhReal = (key: string) => zhCN[key] ?? key;
+  const tTwReal = (key: string) => zhTW[key] ?? key;
+  const tEnReal = (key: string) => en[key] ?? key;
+  for (const [t, queries] of [
+    [tZhReal, ["树形视图双击文件夹", "原地展开", "进入目录"]],
+    [tTwReal, ["樹形檢視雙擊資料夾", "原地展開", "進入目錄"]],
+    [tEnReal, ["tree view folder double-click", "double click folder", "expand collapse"]],
+  ] as const) {
+    for (const query of queries) {
+      const hit = filterSettingsSearchCatalog(query, t).find((hit) => hit.entry.id === "sftp-tree-folder-double-click");
+      assert.ok(hit, `${query} should find sftp-tree-folder-double-click`);
+      assert.equal(hit.entry.tab, "file-associations");
+    }
+  }
+});
+
+test("settings search finds the autocomplete show code snippets toggle across locales", () => {
+  const tZhReal = (key: string) => zhCN[key] ?? key;
+  const tTwReal = (key: string) => zhTW[key] ?? key;
+  const tEnReal = (key: string) => en[key] ?? key;
+  for (const [t, queries] of [
+    [tZhReal, ["显示代码片段", "代码片段", "补全"]],
+    [tTwReal, ["顯示程式碼片段", "程式碼片段"]],
+    [tEnReal, ["show code snippets", "snippet", "snippets"]],
+  ] as const) {
+    for (const query of queries) {
+      const hit = filterSettingsSearchCatalog(query, t).find(
+        (hit) => hit.entry.id === "terminal-autocomplete-show-snippets",
+      );
+      assert.ok(hit, `${query} should find terminal-autocomplete-show-snippets`);
+      assert.equal(hit.entry.tab, "terminal");
+    }
+  }
 });

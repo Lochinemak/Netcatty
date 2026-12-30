@@ -5,7 +5,7 @@ import {
   useAnySessionActivity,
   useSessionActivity,
 } from '../../application/state/sessionActivityStore';
-import { usePresentedSession } from '../../application/state/sessionPresentationStore';
+import { applySessionPresentation, usePresentedSession } from '../../application/state/sessionPresentationStore';
 import {
   useEditorTabDirty,
   type EditorTabChrome,
@@ -28,6 +28,7 @@ import { Host, TerminalSession, Workspace } from '../../types';
 import { DISTRO_LOGOS, DISTRO_COLORS } from '../DistroAvatar';
 import { getShellIconPath, isMonochromeShellIcon } from '../../lib/useDiscoveredShells';
 import { handleTabCloseButtonMouseDown, handleTabDragThresholdDrag, handleTabDragThresholdDragStart, handleTabDragThresholdMouseDown, handleTabDragThresholdRelease, handleTabMiddleClickClose } from '../../lib/tabInteractions';
+import { BoundMenuShortcut } from '../ui/BoundMenuShortcut';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '../ui/context-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { SessionTabContextMenuContent } from './SessionTabContextMenuContent';
@@ -253,7 +254,10 @@ export const formatSessionTopTabLabel = (
 export const createTopTabCopyDoubleClickHandler = (
   onCopy: (id: string) => void,
   id: string,
-): React.MouseEventHandler<HTMLDivElement> => () => onCopy(id);
+  behavior: TerminalTabDoubleClickBehavior,
+): React.MouseEventHandler<HTMLDivElement> => () => {
+  if (behavior !== 'disabled') onCopy(id);
+};
 
 export const createTopTabSessionDoubleClickHandler = ({
   behavior,
@@ -348,7 +352,7 @@ type RenderBulkCloseItems = (anchorId: string) => React.ReactNode;
 /** 1-9 badge aligned with Cmd/Ctrl+[1...9] tab switching. */
 export const TabShortcutNumberBadge: React.FC<{ number: number }> = memo(({ number }) => (
   <span
-    className="inline-flex h-3.5 min-w-3.5 shrink-0 items-center justify-center rounded px-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
+    className="absolute inline-flex h-3.5 min-w-3.5 shrink-0 items-center justify-center rounded px-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
     style={{
       color: 'var(--top-tabs-muted, hsl(var(--muted-foreground)))',
       backgroundColor: 'color-mix(in srgb, var(--top-tabs-fg, hsl(var(--foreground))) 12%, transparent)',
@@ -369,8 +373,15 @@ export const TabIconSlot: React.FC<{ shortcutNumber?: number; children: React.Re
   children,
 }) => {
   const held = useShortcutModifierHeldValue();
-  if (shortcutNumber != null && held) return <TabShortcutNumberBadge number={shortcutNumber} />;
-  return <>{children}</>;
+  if (shortcutNumber == null) return <>{children}</>;
+
+  return (
+    <div className="relative inline-flex shrink-0 items-center justify-center">
+      {/* The original icon sets the slot size even while the badge covers it. */}
+      <div className={cn('flex', held && 'invisible')}>{children}</div>
+      {held && <TabShortcutNumberBadge number={shortcutNumber} />}
+    </div>
+  );
 };
 
 const TOP_TAB_COMFORT_EDGE_RATIO = 0.22;
@@ -594,7 +605,10 @@ export const PluginViewTopTab: React.FC<PluginViewTopTabProps> = memo(({
         <TooltipContent>{tab.pluginName}</TooltipContent>
       </Tooltip>
       <ContextMenuContent>
-        <ContextMenuItem onClick={() => onClose(tab.id)}>{t('common.close')}</ContextMenuItem>
+        <ContextMenuItem onClick={() => onClose(tab.id)}>
+          {t('common.close')}
+          {isActive && <BoundMenuShortcut action="closeTab" />}
+        </ContextMenuItem>
         {renderBulkCloseItems(tab.id)}
       </ContextMenuContent>
     </ContextMenu>
@@ -768,6 +782,7 @@ export const EditorTopTab: React.FC<EditorTopTabProps> = memo(({
       <ContextMenuItem onClick={() => onRequestCloseEditorTab(editorTab.id)}>
         <X size={14} className="mr-2" />
         {t('sftp.editor.close')}
+        {isActive && !isDetached && <BoundMenuShortcut action="closeTab" />}
       </ContextMenuItem>
     </ContextMenuContent>
     </ContextMenu>
@@ -793,6 +808,7 @@ interface SessionTopTabProps {
   onCopySession: (sessionId: string) => void;
   onDuplicateSession?: (sessionId: string) => void;
   onCopySessionToNewWindow: (sessionId: string) => void;
+  onConvertSessionToWorkspace?: (sessionId: string) => void;
   onEditHost?: (host: Host) => void;
   renderBulkCloseItems: RenderBulkCloseItems;
   dynamicTabTitleMode?: DynamicTabTitleMode;
@@ -820,6 +836,7 @@ export const SessionTopTab: React.FC<SessionTopTabProps> = memo(({
   onCopySession,
   onDuplicateSession,
   onCopySessionToNewWindow,
+  onConvertSessionToWorkspace,
   onEditHost,
   renderBulkCloseItems,
   dynamicTabTitleMode,
@@ -958,11 +975,13 @@ export const SessionTopTab: React.FC<SessionTopTabProps> = memo(({
     <ContextMenu>
       {tabTrigger}
       <SessionTabContextMenuContent
+        closeShortcutAction={isActive ? 'closeTab' : undefined}
         sessionId={session.id}
         onCloseSession={onCloseSession}
         onCopySession={onCopySession}
         onDuplicateSession={onDuplicateSession}
         onCopySessionToNewWindow={onCopySessionToNewWindow}
+        onConvertSessionToWorkspace={onConvertSessionToWorkspace}
         onReconnectSession={terminalReconnectRegistry.request}
         sessionStatus={session.status}
         reconnectActive={reconnectActive}
@@ -979,6 +998,7 @@ SessionTopTab.displayName = 'SessionTopTab';
 
 interface WorkspaceTopTabProps {
   workspace: Workspace;
+  tabDoubleClickBehavior: TerminalTabDoubleClickBehavior;
   paneCount: number;
   workspaceSessionIds: readonly string[];
   isBeingDragged: boolean;
@@ -994,6 +1014,7 @@ interface WorkspaceTopTabProps {
   onTabDrop: (e: React.DragEvent, targetTabId: string) => void;
   onRenameWorkspace: (workspaceId: string) => void;
   onCopyWorkspace: (workspaceId: string) => void;
+  onRequestAddToWorkspace?: (workspaceId: string) => void;
   onCloseWorkspace: (workspaceId: string) => void;
   onDetachSessionFromWorkspace?: (workspaceId: string, sessionId: string) => void;
   /** Sessions for Detach menu; each menu item applies live presentation itself. */
@@ -1026,8 +1047,17 @@ const WorkspaceDetachSessionMenuItem: React.FC<{
 });
 WorkspaceDetachSessionMenuItem.displayName = 'WorkspaceDetachSessionMenuItem';
 
+export function resolveWorkspaceTopTabLabel(
+  workspace: Pick<Workspace, 'title' | 'autoTitle' | 'generatedTitle' | 'focusedSessionId'>,
+  sessions: readonly TerminalSession[],
+  _dynamicTabTitleMode?: DynamicTabTitleMode,
+): string {
+  return resolveWorkspaceTabLabel(workspace, sessions.map(applySessionPresentation));
+}
+
 export const WorkspaceTopTab: React.FC<WorkspaceTopTabProps> = memo(({
   workspace,
+  tabDoubleClickBehavior,
   paneCount,
   workspaceSessionIds,
   workspaceSessions,
@@ -1045,6 +1075,7 @@ export const WorkspaceTopTab: React.FC<WorkspaceTopTabProps> = memo(({
   onTabDrop,
   onRenameWorkspace,
   onCopyWorkspace,
+  onRequestAddToWorkspace,
   onCloseWorkspace,
   onDetachSessionFromWorkspace,
   renderBulkCloseItems,
@@ -1058,8 +1089,8 @@ export const WorkspaceTopTab: React.FC<WorkspaceTopTabProps> = memo(({
     activeTabStore.setActiveTabId(workspace.id);
   }, [workspace.id]);
   const handleDoubleClick = useMemo(
-    () => createTopTabCopyDoubleClickHandler(onCopyWorkspace, workspace.id),
-    [onCopyWorkspace, workspace.id],
+    () => createTopTabCopyDoubleClickHandler(onCopyWorkspace, workspace.id, tabDoubleClickBehavior),
+    [onCopyWorkspace, workspace.id, tabDoubleClickBehavior],
   );
   const detachSessions = workspaceSessions ?? [];
   const tabLabel = resolveWorkspaceTabLabel(workspace, detachSessions);
@@ -1156,6 +1187,12 @@ export const WorkspaceTopTab: React.FC<WorkspaceTopTabProps> = memo(({
         <ContextMenuItem onClick={() => onCopyWorkspace(workspace.id)}>
           {t('tabs.copyTab')}
         </ContextMenuItem>
+        {onRequestAddToWorkspace && (
+          <ContextMenuItem onClick={() => onRequestAddToWorkspace(workspace.id)}>
+            {t('tabs.addSessionToWorkspace')}
+            {isActive && <BoundMenuShortcut action="addSessionToWorkspace" />}
+          </ContextMenuItem>
+        )}
         {onDetachSessionFromWorkspace && detachSessions.map((session) => (
           <WorkspaceDetachSessionMenuItem
             key={session.id}
@@ -1171,6 +1208,7 @@ export const WorkspaceTopTab: React.FC<WorkspaceTopTabProps> = memo(({
         )}
         <ContextMenuItem className="text-destructive" onClick={() => onCloseWorkspace(workspace.id)}>
           {t('common.close')}
+          {isActive && <BoundMenuShortcut action="closeTab" />}
         </ContextMenuItem>
         {renderBulkCloseItems(workspace.id)}
       </ContextMenuContent>

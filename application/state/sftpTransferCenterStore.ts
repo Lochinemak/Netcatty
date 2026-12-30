@@ -14,6 +14,7 @@ import { STORAGE_KEY_SFTP_TRANSFER_CENTER } from "../../infrastructure/config/st
 import { localStorageAdapter } from "../../infrastructure/persistence/localStorageAdapter";
 import { netcattyBridge } from "../../infrastructure/services/netcattyBridge";
 import { notify } from "../notification";
+import { getDirectoryCleanupPath } from "./sftp/directoryReplacePromotion";
 import { globalSftpTransferScheduler } from "./sftp/globalTransferScheduler";
 import {
   isTransferOrRootPauseLatched,
@@ -202,7 +203,7 @@ function buildSnapshot(tasks: readonly TransferTask[]): SftpTransferCenterSnapsh
   };
 }
 
-function buildBadgeSnapshot(tasks: readonly TransferTask[]): { count: number; hasAttention: boolean } {
+export function buildBadgeSnapshot(tasks: readonly TransferTask[]): { count: number; hasAttention: boolean } {
   const topLevelTasks = tasks.filter((task) => !task.parentTaskId);
   return {
     count: topLevelTasks.filter((task) =>
@@ -212,7 +213,7 @@ function buildBadgeSnapshot(tasks: readonly TransferTask[]): { count: number; ha
       task.status === "attention"
       || task.status === "failed"
       || task.status === "interrupted"
-      || task.reconnectRequired === true
+      || (task.reconnectRequired === true && task.status !== "completed" && task.status !== "cancelled")
     ),
   };
 }
@@ -1427,7 +1428,7 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
               transferId: taskId,
               sourcePath: task.sourcePath,
               targetPath: task.targetPath,
-              stagedTargetPath: task.stagedTargetPath,
+              stagedTargetPath: getDirectoryCleanupPath(task),
             });
           } catch { /* best-effort */ }
         }
@@ -2124,7 +2125,7 @@ export function createSftpTransferCenterStore(persistence?: StorePersistence): S
             transferId: taskId,
             sourcePath: task.sourcePath,
             targetPath: task.targetPath,
-            stagedTargetPath: task.stagedTargetPath,
+            stagedTargetPath: getDirectoryCleanupPath(task),
           });
         } catch {
           // best-effort

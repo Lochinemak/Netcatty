@@ -64,7 +64,7 @@ import { PersistentSidePanelPortal, SidePanelMountedContent } from './terminalLa
 import { usePluginTerminalSidebar } from '../../application/state/usePluginTerminalSidebar';
 import { PluginTerminalSidebarPageHost } from '../plugins/PluginTerminalSidebar';
 import { PluginContributionIcon } from '../plugins/PluginContributionIcon';
-import { getPaneMagnificationShortcutLabel, resolveMagnifiedChromeBorderWidth } from '../../domain/paneMagnification';
+import { getPaneMagnificationShortcutLabel } from '../../domain/paneMagnification';
 
 const MemoizedSidePanelMountedContent = memo(
   SidePanelMountedContent,
@@ -168,7 +168,7 @@ function SidePanelPaneHost({
           <span className="text-[11px] font-medium truncate flex-1">{label}</span>
           <button
             type="button"
-            className="h-5 w-5 grid place-items-center rounded-sm opacity-70 hover:opacity-100 hover:bg-white/10"
+            className="h-5 w-5 shrink-0 grid place-items-center rounded-sm opacity-70 hover:opacity-100 hover:bg-white/10"
             aria-label={`${closePaneLabel}: ${label}`}
             onMouseDown={(event) => event.stopPropagation()}
             onClick={(event) => {
@@ -589,8 +589,10 @@ function hasMountedSidePanelContent(ctx: SidePanelContext): boolean {
   );
 }
 
+const EMPTY_SIDE_PANEL_LAYOUTS: ReadonlyMap<string, SidePanelLayout> = new Map();
+
 function TerminalLayerSidePanelSectionInner({ ctx }: { ctx: SidePanelContext }) {
-  const pluginSidebar = usePluginTerminalSidebar({ layouts: ctx.sidePanelLayouts ?? new Map(),
+  const pluginSidebar = usePluginTerminalSidebar({ layouts: ctx.sidePanelLayouts ?? EMPTY_SIDE_PANEL_LAYOUTS,
     getSession: ctx.getActiveTerminalSessionId ?? (() => null),
     isTerminalTab: (tabId) => (ctx.sessions ?? []).some((session: { id: string }) => session.id === tabId) || !!ctx.workspaceById?.has(tabId),
     select: (tool) => ctx.handleSwitchSidePanelTab?.(tool),
@@ -631,6 +633,8 @@ function TerminalLayerSidePanelInner({ ctx, pluginSidebar }: { ctx: SidePanelCon
   const sidePanelOpenTabs = ctx.sidePanelOpenTabs as Map<string, SidePanelTab>;
   const sidePanelLayouts = ctx.sidePanelLayouts as Map<string, SidePanelLayout>;
   const isSidePanelOpenForCurrentTab = activeTabId ? sidePanelOpenTabs.has(activeTabId) : false;
+  const isSidePanelOpenRef = useRef(isSidePanelOpenForCurrentTab);
+  isSidePanelOpenRef.current = isSidePanelOpenForCurrentTab;
   const activeSidePanelTab = activeTabId ? sidePanelOpenTabs.get(activeTabId) ?? null : null;
   const activeSidePanelLayout = activeTabId ? sidePanelLayouts.get(activeTabId) ?? null : null;
 
@@ -718,12 +722,21 @@ function TerminalLayerSidePanelInner({ ctx, pluginSidebar }: { ctx: SidePanelCon
     let observedFocusSidebar: Element | null = null;
     let observedComposeBar: Element | null = null;
     let observedWorkspaceColumn: Element | null = null;
+    let deferredWhileSuppressed = false;
+    const scheduleAvailableWidthUpdate = () => {
+      if (!isSidePanelOpenRef.current) return;
+      if (terminalLayoutSuppressStore.getActive()) {
+        deferredWhileSuppressed = true;
+        return;
+      }
+      updateAvailableWidth();
+    };
     const resizeObserver = typeof ResizeObserver === 'undefined'
       ? null
-      : new ResizeObserver(() => updateAvailableWidth());
+      : new ResizeObserver(() => scheduleAvailableWidthUpdate());
     const mutationObserver = typeof MutationObserver === 'undefined'
       ? null
-      : new MutationObserver(() => updateAvailableWidth());
+      : new MutationObserver(() => scheduleAvailableWidthUpdate());
     const updateAvailableWidth = () => {
       const focusSidebar = terminalLayer.querySelector('[data-section="terminal-workspace-sidebar"]');
       if (resizeObserver && focusSidebar !== observedFocusSidebar) {
@@ -781,8 +794,15 @@ function TerminalLayerSidePanelInner({ ctx, pluginSidebar }: { ctx: SidePanelCon
       '[data-section="terminal-workspace-row"]',
     );
     if (workspaceRow) mutationObserver?.observe(workspaceRow, { childList: true });
-    updateAvailableWidth();
+    const unsubscribeSuppress = terminalLayoutSuppressStore.subscribe(() => {
+      if (deferredWhileSuppressed && !terminalLayoutSuppressStore.getActive()) {
+        deferredWhileSuppressed = false;
+        if (!isSidePanelOpenRef.current) return;
+        updateAvailableWidth();
+      }
+    });
     return () => {
+      unsubscribeSuppress();
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
       observedFocusSidebar = null;
@@ -793,15 +813,20 @@ function TerminalLayerSidePanelInner({ ctx, pluginSidebar }: { ctx: SidePanelCon
     };
   }, []);
   // The compose bar mounts inside the terminal pane, below the observed
-  // workspace column. Remeasure when it opens/closes or the active tab changes;
-  // the ResizeObserver above then follows subsequent compose-bar height drags.
+  // workspace column. Remeasure when it opens/closes, when the side panel opens,
+  // or when the active tab changes while open; the ResizeObserver above then
+  // follows subsequent compose-bar height drags.
   useLayoutEffect(() => {
+    if (!isSidePanelOpenForCurrentTab) return undefined;
     updateAvailableSurfaceRef.current();
     // The compose bar is rendered by a sibling subtree. Its mount can land
     // after this layout effect, so measure again once that commit has painted.
-    const frame = requestAnimationFrame(() => updateAvailableSurfaceRef.current());
+    const frame = requestAnimationFrame(() => {
+      if (!isSidePanelOpenRef.current) return;
+      updateAvailableSurfaceRef.current();
+    });
     return () => cancelAnimationFrame(frame);
-  }, [activeTabId, ctx.isComposeBarOpen]);
+  }, [activeTabId, ctx.isComposeBarOpen, isSidePanelOpenForCurrentTab]);
   const handlePaneHostChange = useCallback((tool: SidePanelTab, host: HTMLElement | null) => {
     setPaneHosts((current) => {
       if (host && current.get(tool) === host) return current;
@@ -1107,10 +1132,32 @@ function TerminalLayerSidePanelInner({ ctx, pluginSidebar }: { ctx: SidePanelCon
   const magnifiedSidePane = activeMagnifiedPane?.target.kind === 'side-panel'
     ? activeSidePanelPanes.find((pane) => pane.id === activeMagnifiedPane.target.paneId) ?? null
     : null;
+  const sidePaneMagAnimRef = useRef<{
+    tabId: string | null;
+    paneId: string | null;
+    animate: boolean;
+  }>({
+    tabId: activeTabId ?? null,
+    paneId: magnifiedSidePane?.id ?? null,
+    animate: false,
+  });
+  if (
+    sidePaneMagAnimRef.current.tabId !== (activeTabId ?? null)
+    || sidePaneMagAnimRef.current.paneId !== (magnifiedSidePane?.id ?? null)
+  ) {
+    const sameTab = sidePaneMagAnimRef.current.tabId === (activeTabId ?? null);
+    const entering = !!magnifiedSidePane && sidePaneMagAnimRef.current.paneId !== magnifiedSidePane.id;
+    sidePaneMagAnimRef.current = {
+      tabId: activeTabId ?? null,
+      paneId: magnifiedSidePane?.id ?? null,
+      animate: sameTab && entering,
+    };
+  }
+  const animateMagnifiedSidePane = sidePaneMagAnimRef.current.animate;
   const paneMagnificationShortcutLabel = getPaneMagnificationShortcutLabel(keyBindings, hotkeyScheme);
   const [showMagnificationHint, setShowMagnificationHint] = useState(false);
   useEffect(() => {
-    if (!magnifiedSidePane) {
+    if (!magnifiedSidePane || !sidePaneMagAnimRef.current.animate) {
       setShowMagnificationHint(false);
       return undefined;
     }
@@ -1542,12 +1589,11 @@ function TerminalLayerSidePanelInner({ ctx, pluginSidebar }: { ctx: SidePanelCon
           data-section="pane-magnification-backdrop"
         />
         <div
-          className="absolute inset-3 flex flex-col overflow-hidden rounded-md border bg-background shadow-2xl animate-in fade-in zoom-in-95 duration-150"
+          className={cn(
+            "absolute inset-3 flex flex-col overflow-hidden rounded-md bg-background shadow-2xl [clip-path:inset(0_round_0.375rem)]",
+            animateMagnifiedSidePane && "animate-in fade-in zoom-in-95 duration-150",
+          )}
           style={{
-            borderColor: sidePanelTheme.accent,
-            borderWidth: resolveMagnifiedChromeBorderWidth(
-              typeof window === 'undefined' ? 1 : (window.devicePixelRatio || 1),
-            ),
             backgroundColor: sidePanelTheme.termBg,
             color: sidePanelTheme.termFg,
           }}
@@ -1572,6 +1618,16 @@ function TerminalLayerSidePanelInner({ ctx, pluginSidebar }: { ctx: SidePanelCon
             ref={setOverlayHost}
             className="relative flex-1 min-h-0 overflow-hidden [contain:strict]"
             data-section="pane-magnification-content"
+          />
+          <div
+            aria-hidden="true"
+            data-section="pane-magnification-stroke"
+            className="pointer-events-none absolute inset-0 z-50"
+            style={{
+              boxSizing: 'border-box',
+              border: '1px solid hsl(var(--primary))',
+              borderRadius: 'inherit',
+            }}
           />
         </div>
         {showMagnificationHint && (

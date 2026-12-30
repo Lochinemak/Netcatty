@@ -55,8 +55,21 @@ function getBridge(): FigSpecBridge | undefined {
   return (window as Window & { netcatty?: FigSpecBridge }).netcatty;
 }
 
-// Cache loaded specs
-const specCache = new Map<string, FigSpec | null>();
+// Bounded with LRU eviction so long-lived sessions visiting many CLI tools stay memory-bounded.
+const FIG_SPEC_CACHE_MAX_ENTRIES = 80;
+const specCache = new Map<string, FigSpec>();
+
+function setSpecCacheEntry(cacheKey: string, spec: FigSpec): void {
+  if (specCache.has(cacheKey)) {
+    specCache.delete(cacheKey);
+  }
+  specCache.set(cacheKey, spec);
+  while (specCache.size > FIG_SPEC_CACHE_MAX_ENTRIES) {
+    const oldestKey = specCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    specCache.delete(oldestKey);
+  }
+}
 
 // In-flight loading promises to avoid duplicate loads
 const inFlightLoads = new Map<string, Promise<FigSpec | null>>();
@@ -95,8 +108,11 @@ export async function getAvailableSpecs(): Promise<string[]> {
  * Uses in-flight deduplication to avoid loading the same spec twice concurrently.
  */
 export async function loadSpec(commandName: string): Promise<FigSpec | null> {
-  if (specCache.has(commandName)) {
-    return specCache.get(commandName) ?? null;
+  const cached = specCache.get(commandName);
+  if (cached) {
+    specCache.delete(commandName);
+    specCache.set(commandName, cached);
+    return cached;
   }
 
   const existing = inFlightLoads.get(commandName);
@@ -112,7 +128,7 @@ export async function loadSpec(commandName: string): Promise<FigSpec | null> {
 
       const spec = await bridge.loadFigSpec(commandName);
       if (spec) {
-        specCache.set(commandName, spec);
+        setSpecCacheEntry(commandName, spec);
       }
       // Don't cache null — the load may have failed transiently (bridge not ready, etc.)
       // Only cache null when we're confident the spec doesn't exist (hasSpec returned false)

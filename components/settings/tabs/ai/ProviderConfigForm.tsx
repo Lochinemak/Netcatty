@@ -5,7 +5,7 @@ import { Check, ChevronDown, ChevronRight, Eye, EyeOff, Pencil, Upload, RotateCc
 import type { ProviderConfig, ProviderAdvancedParams, OpenAIApiFormat, ProviderStyle } from "../../../../infrastructure/ai/types";
 import { PROVIDER_PRESETS, resolveOpenAIApi, resolveProviderStyle } from "../../../../infrastructure/ai/types";
 import { normalizeOllamaSdkBaseURL } from "../../../../infrastructure/ai/ollamaCompatBaseUrl";
-import { sanitizeContextWindow } from "../../../../infrastructure/ai/contextCompaction";
+import { MIN_MANUAL_CONTEXT_WINDOW_TOKENS, resolveContextWindow, sanitizeContextWindow } from "../../../../domain/aiContextWindow";
 import {
   isProviderReasoningEffort,
   PROVIDER_REASONING_EFFORT_OPTIONS,
@@ -18,6 +18,7 @@ import {
 import { encryptField, decryptField } from "../../../../infrastructure/persistence/secureFieldAdapter";
 import { useI18n } from "../../../../application/i18n/I18nProvider";
 import { Button } from "../../../ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../../../ui/tooltip";
 import { cn } from "../../../../lib/utils";
 import type { BuiltinProviderIcon } from "./types";
 import { BUILTIN_PROVIDER_ICONS, getFetchBridge } from "./types";
@@ -128,6 +129,10 @@ export const ProviderConfigForm: React.FC<{
   const [showIconPicker, setShowIconPicker] = useState(false);
   const [iconError, setIconError] = useState<string | null>(null);
   const [contextWindowError, setContextWindowError] = useState<string | null>(null);
+  const automaticWindow = resolveContextWindow({
+    provider: { modelContextWindows: form.modelContextWindows },
+    modelId: form.defaultModel,
+  });
   const [apiKeySourceVersion, setApiKeySourceVersion] = useState(0);
   const [isTesting, setIsTesting] = useState(false);
   const [probeResult, setProbeResult] = useState<{
@@ -137,6 +142,7 @@ export const ProviderConfigForm: React.FC<{
   const probeRequestIdRef = useRef(0);
 
   const preset = PROVIDER_PRESETS[provider.providerId];
+  const fixedProtocol = Boolean((preset as { fixedProtocol?: boolean } | undefined)?.fixedProtocol);
   const resolvedStyle: ProviderStyle = form.style || resolveProviderStyle({ providerId: provider.providerId });
   const resolvedBaseURL = provider.providerId === "ollama"
     ? normalizeOllamaSdkBaseURL(form.baseURL || preset?.defaultBaseURL || "")
@@ -164,13 +170,18 @@ export const ProviderConfigForm: React.FC<{
     apiKey: form.apiKey,
     customHeaders,
     style: resolvedStyle,
+    openaiApi: !fixedProtocol && resolvedStyle === "openai" ? form.openaiApi : "",
+    defaultModel: form.defaultModel,
     skipTLSVerify: form.skipTLSVerify,
     modelsEndpoint: preset?.modelsEndpoint ?? "",
   }), [
     form.apiKey,
     customHeaders,
     form.baseURL,
+    form.defaultModel,
+    form.openaiApi,
     form.skipTLSVerify,
+    fixedProtocol,
     preset?.defaultBaseURL,
     preset?.modelsEndpoint,
     resolvedStyle,
@@ -317,6 +328,8 @@ export const ProviderConfigForm: React.FC<{
         customHeaders,
         providerId: provider.providerId,
         style: resolvedStyle,
+        openaiApi: !fixedProtocol && resolvedStyle === "openai" ? form.openaiApi : undefined,
+        modelId: form.defaultModel,
         presetModelsEndpoint: preset?.modelsEndpoint,
         skipTLSVerify: form.skipTLSVerify,
       });
@@ -342,7 +355,7 @@ export const ProviderConfigForm: React.FC<{
           message: t("ai.providers.test.ok", { latency }),
         });
       } else if (classified.health === "warn") {
-        const warnKey = classified.modelCount === 0 || classified.error
+        const warnKey = !classified.modelVerified && (classified.modelCount === 0 || classified.error)
           ? "ai.providers.test.warn"
           : "ai.providers.test.warnSlow";
         setProbeResult({
@@ -368,7 +381,7 @@ export const ProviderConfigForm: React.FC<{
     } finally {
       if (probeRequestIdRef.current === requestId) setIsTesting(false);
     }
-  }, [form.apiKey, customHeaders, form.skipTLSVerify, preset?.modelsEndpoint, provider.providerId, resolvedBaseURL, resolvedStyle, t]);
+  }, [form.apiKey, form.defaultModel, form.openaiApi, customHeaders, fixedProtocol, form.skipTLSVerify, preset?.modelsEndpoint, provider.providerId, resolvedBaseURL, resolvedStyle, t]);
 
   const handleSave = useCallback(async () => {
     if (isSaving || headersLoading || headersLoadError || !parsedHeaders.valid) return;
@@ -386,14 +399,11 @@ export const ProviderConfigForm: React.FC<{
     const trimmedName = form.name.trim();
     const defaultName = PROVIDER_PRESETS[provider.providerId]?.name ?? "";
     const rawContextWindow = form.contextWindow.trim();
-    const rawContextWindowNumber = Number(rawContextWindow);
-    if (rawContextWindow && (!Number.isInteger(rawContextWindowNumber) || rawContextWindowNumber <= 0)) {
-      setContextWindowError(t("ai.providers.contextWindow.error"));
-      return;
-    }
-    const manualContextWindow = rawContextWindow ? sanitizeContextWindow(rawContextWindow) : undefined;
-    if (rawContextWindow && manualContextWindow == null) {
-      setContextWindowError(t("ai.providers.contextWindow.error"));
+    const manualContextWindow = sanitizeContextWindow(rawContextWindow);
+    // Allow unrelated edits to a provider with a legacy small cap.
+    if (rawContextWindow && (manualContextWindow == null
+      || (manualContextWindow < MIN_MANUAL_CONTEXT_WINDOW_TOKENS && manualContextWindow !== provider.contextWindow))) {
+      setContextWindowError(t("ai.providers.contextWindow.error", { min: MIN_MANUAL_CONTEXT_WINDOW_TOKENS }));
       return;
     }
     setContextWindowError(null);
@@ -403,7 +413,7 @@ export const ProviderConfigForm: React.FC<{
       baseURL: provider.providerId === "ollama"
         ? resolvedBaseURL
         : (form.baseURL || undefined),
-      defaultModel: form.defaultModel || undefined,
+      defaultModel: form.defaultModel.trim() || undefined,
       models: (() => {
         const models = normalizeProviderModelIds(form.models)
           .filter((id) => id !== form.defaultModel.trim());
@@ -436,7 +446,7 @@ export const ProviderConfigForm: React.FC<{
     } finally {
       setIsSaving(false);
     }
-  }, [form, customHeaders, isSaving, headersLoading, headersLoadError, parsedHeaders.valid, onSave, provider.providerId, resolvedBaseURL, resolvedStyle, t]);
+  }, [form, customHeaders, isSaving, headersLoading, headersLoadError, parsedHeaders.valid, onSave, provider.providerId, provider.contextWindow, resolvedBaseURL, resolvedStyle, t]);
 
   return (
     <div className="mt-3 space-y-3 border-t border-border/40 pt-3">
@@ -444,21 +454,25 @@ export const ProviderConfigForm: React.FC<{
       <div className="space-y-1.5">
         <label className="text-xs font-medium text-muted-foreground">{t('ai.providers.name')}</label>
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowIconPicker((v) => !v)}
-            className="group relative shrink-0 rounded-md transition-all hover:brightness-110 hover:ring-2 hover:ring-primary/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
-            aria-label={t('ai.providers.icon.change')}
-            title={t('ai.providers.icon.change')}
-          >
-            <ProviderIconBadge provider={previewProvider} />
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute -bottom-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full border border-background bg-primary text-primary-foreground opacity-0 shadow-sm transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
-            >
-              <Pencil size={9} strokeWidth={2.5} />
-            </span>
-          </button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                onClick={() => setShowIconPicker((v) => !v)}
+                className="group relative shrink-0 rounded-md transition-all hover:brightness-110 hover:ring-2 hover:ring-primary/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+                aria-label={t('ai.providers.icon.change')}
+              >
+                <ProviderIconBadge provider={previewProvider} />
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -bottom-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full border border-background bg-primary text-primary-foreground opacity-0 shadow-sm transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+                >
+                  <Pencil size={9} strokeWidth={2.5} />
+                </span>
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>{t('ai.providers.icon.change')}</TooltipContent>
+          </Tooltip>
           <input
             type="text"
             value={form.name}
@@ -521,7 +535,6 @@ export const ProviderConfigForm: React.FC<{
                 size="sm"
                 onClick={() => setShowIconPicker(false)}
                 aria-label={t('ai.providers.icon.close')}
-                title={t('ai.providers.icon.close')}
               >
                 <X size={12} className="mr-1.5" />
                 {t('ai.providers.icon.close')}
@@ -697,25 +710,22 @@ export const ProviderConfigForm: React.FC<{
         <label className="text-xs font-medium text-muted-foreground">{t('ai.providers.contextWindow')}</label>
         <input
           type="number"
-          min={1}
+          min={MIN_MANUAL_CONTEXT_WINDOW_TOKENS}
           step={1}
           value={form.contextWindow}
           onChange={(e) => {
             setContextWindowError(null);
             setForm((prev) => ({ ...prev, contextWindow: e.target.value }));
           }}
-          placeholder={
-            form.defaultModel && form.modelContextWindows[form.defaultModel]
-              ? String(form.modelContextWindows[form.defaultModel])
-              : t('ai.providers.contextWindow.placeholder')
-          }
+          placeholder={String(automaticWindow)}
+          aria-invalid={Boolean(contextWindowError)}
           className={cn(
             "w-full h-8 rounded-md border border-input bg-background px-3 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
             contextWindowError && "border-destructive focus-visible:ring-destructive",
           )}
         />
         {contextWindowError && <p className="text-[11px] text-destructive">{contextWindowError}</p>}
-        <p className="text-[11px] text-muted-foreground/70">{t('ai.providers.contextWindow.help')}</p>
+        <p className="text-[11px] text-muted-foreground/70">{t('ai.providers.contextWindow.help', { min: MIN_MANUAL_CONTEXT_WINDOW_TOKENS })}</p>
       </div>
 
       {/* Skip TLS Verification */}

@@ -18,10 +18,12 @@ Object.defineProperty(globalThis, "requestAnimationFrame", {
 
 const {
   computeHostTreeTabGutter,
+  getHostTreeTabGutterStyle,
   resolveWorkspaceSessionTabDropTarget,
   shouldKeepHostTreeToggleSurface,
   shouldShowHostTreeToggle,
 } = await import("./TopTabs.tsx");
+const { TERMINAL_HOST_TREE_WIDTH_TRANSITION } = await import("../application/state/terminalHostTreeAnimation.ts");
 const {
   WORKSPACE_SESSION_DRAG_TYPE,
   dataTransferHasType,
@@ -32,6 +34,7 @@ const {
 } = await import("../application/state/terminalDragData.ts");
 const {
   activateLogViewTab,
+  createTopTabCopyDoubleClickHandler,
   createTopTabSessionDoubleClickHandler,
   formatSessionTopTabLabel,
   formatSessionTopTabTooltip,
@@ -60,8 +63,52 @@ test("host tree tab gutter fills the remaining sidebar width", () => {
   assert.equal(computeHostTreeTabGutter(280, 120), 160);
 });
 
+test("host tree tab gutter style animates only when host tree transitions and yields to exit class", () => {
+  assert.deepEqual(getHostTreeTabGutterStyle(120, false, true), {
+    width: 120,
+    transition: TERMINAL_HOST_TREE_WIDTH_TRANSITION,
+  });
+  assert.deepEqual(getHostTreeTabGutterStyle(120, false, false), {
+    width: 120,
+    transition: "none",
+  });
+  assert.deepEqual(getHostTreeTabGutterStyle(0, true, false), {
+    width: 0,
+  });
+});
+
 test("host tree tab gutter never goes negative", () => {
   assert.equal(computeHostTreeTabGutter(120, 280), 0);
+});
+
+test("top tab native exclusions stay bounded to the stationary scroll viewport", () => {
+  const indexCss = readFileSync(new URL("../index.css", import.meta.url), "utf8");
+  const topTabsSource = readFileSync(new URL("./TopTabs.tsx", import.meta.url), "utf8");
+  const topTabItemsSource = readFileSync(new URL("./top-tabs/TopTabItems.tsx", import.meta.url), "utf8");
+
+  const viewport = topTabsSource.match(/<div\s+ref=\{tabsContainerRef\}[\s\S]*?onClick=/);
+  assert.ok(viewport, "expected the tab scroll viewport");
+  assert.match(viewport[0], /className="[^"]*\btop-tab-scroll-viewport\b[^"]*"/);
+  assert.match(viewport[0], /className="[^"]*\bmin-w-0\b[^"]*"/);
+  assert.doesNotMatch(viewport[0], /className="[^"]*\bflex-1\b[^"]*"/);
+  assert.match(viewport[0], /className="[^"]*\boverflow-x-auto\b[^"]*\bapp-no-drag\b[^"]*"/);
+  assert.doesNotMatch(viewport[0], /\bapp-drag\b/);
+  // Inline no-drag keeps the viewport excluded despite the scoped CSS reset.
+  assert.match(viewport[0], /style=\{\{[^}]*\.\.\.noDragRegionStyle\s*\}\}/);
+  assert.match(topTabsSource, /const noDragRegionStyle = \{ WebkitAppRegion: 'no-drag' \}/);
+
+  const scrollContent = topTabsSource.slice(topTabsSource.indexOf(viewport[0]));
+  const viewportEnd = scrollContent.indexOf("</div>");
+  assert.match(scrollContent.slice(0, viewportEnd), /\{renderOrderedTabs\(\)\}/);
+  assert.doesNotMatch(scrollContent.slice(0, viewportEnd), /min-w-\[20px\]/);
+  assert.match(scrollContent.slice(viewportEnd), /^<\/div>\s*\{\/\*[^}]*\*\/\}\s*<div className="flex-1 app-drag" style=\{dragRegionStyle\} \/>\s*<div className="min-w-\[20px\] h-7 app-drag flex-shrink-0 self-end" style=\{dragRegionStyle\} \/>/);
+
+  const regionReset = indexCss.match(/\.top-tab-scroll-viewport,\s*\.top-tab-scroll-viewport \*\s*\{([^}]+)\}/);
+  assert.ok(regionReset, "expected a native region reset for the viewport and every descendant");
+  assert.match(regionReset[1], /-webkit-app-region:\s*none;/);
+  assert.match(regionReset[1], /(?:^|[;\s])app-region:\s*none;/);
+  assert.ok(indexCss.indexOf(regionReset[0]) > indexCss.indexOf(".app-no-drag * {"));
+  assert.match(topTabItemsSource, /netcatty-tab[^\n]*\bapp-no-drag\b/);
 });
 
 test("host tree tab surface stays mounted when root pages are active", () => {
@@ -381,6 +428,20 @@ test("main window controls keep mouse presses from taking focus", () => {
   assert.match(windowControlsSource, /onClick=\{handleMinimize\}/);
   assert.match(windowControlsSource, /onClick=\{handleMaximize\}/);
   assert.match(windowControlsSource, /onClick=\{handleClose\}/);
+});
+
+test("workspace double-click honors Do nothing and retains copying for enabled modes", () => {
+  for (const behavior of ["disabled", "copy", "duplicate"] as const) {
+    const copiedWorkspaces: string[] = [];
+    const handler = createTopTabCopyDoubleClickHandler(
+      (id) => copiedWorkspaces.push(id), "workspace-1", behavior,
+    );
+    handler({} as Parameters<typeof handler>[0]);
+    assert.deepEqual(copiedWorkspaces, behavior === "disabled" ? [] : ["workspace-1"]);
+  }
+
+  const topTabsSource = readFileSync(new URL("./TopTabs.tsx", import.meta.url), "utf8");
+  assert.match(topTabsSource, /<WorkspaceTopTab\b[^>]*tabDoubleClickBehavior=\{tabDoubleClickBehavior\}/);
 });
 
 test("session top tab label only shows the host label for ssh sessions", () => {
@@ -763,4 +824,10 @@ test("bulk close context menu offers symmetric close-to-left option", () => {
     );
     assert.match(source, /'tabs\.closeToLeft':/);
   }
+});
+
+test("TopTabs narrows active-tab subscription via useShowHostTreeToggle", () => {
+  const topTabsSource = readFileSync(new URL("./TopTabs.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(topTabsSource, /\buseActiveTabId\b/);
+  assert.match(topTabsSource, /const showHostTreeToggle = useShowHostTreeToggle\(/);
 });

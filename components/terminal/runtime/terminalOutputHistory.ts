@@ -147,27 +147,31 @@ const consumeEscapeSequence = (input: string, start: number): number | null => {
  * Keep the line-editing controls the transcript needs and printable text; drop
  * every other control character (BEL, SO/SI, NUL, stray C1 bytes, ...).
  */
+const isKeptTranscriptCode = (code: number): boolean => (
+  (code >= 0x20 && code !== 0x7f && (code < 0x80 || code > 0x9f))
+  || code === 8 || code === 9 || code === 10 || code === 13 || code === 31
+);
+
 const keepTranscriptChars = (span: string): string => {
-  // Fast path: most spans are plain text with nothing to filter.
-  let needsFiltering = false;
+  // 常见日志无需过滤时直接复用原字符串。
+  let firstDropped = -1;
   for (let i = 0; i < span.length; i += 1) {
-    const code = span.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
-      needsFiltering = true;
+    if (!isKeptTranscriptCode(span.charCodeAt(i))) {
+      firstDropped = i;
       break;
     }
   }
-  if (!needsFiltering) return span;
+  if (firstDropped === -1) return span;
 
-  let kept = "";
-  for (let i = 0; i < span.length; i += 1) {
-    const code = span.charCodeAt(i);
-    if (code >= 0x20 && code !== 0x7f && (code < 0x80 || code > 0x9f)) {
-      kept += span[i];
-    } else if (code === 8 || code === 9 || code === 10 || code === 13 || code === 31) {
-      kept += span[i];
+  let kept = span.slice(0, firstDropped);
+  let runStart = firstDropped + 1;
+  for (let i = firstDropped + 1; i < span.length; i += 1) {
+    if (!isKeptTranscriptCode(span.charCodeAt(i))) {
+      if (i > runStart) kept += span.slice(runStart, i);
+      runStart = i + 1;
     }
   }
+  if (runStart < span.length) kept += span.slice(runStart);
   return kept;
 };
 
@@ -445,6 +449,8 @@ export const createTerminalOutputHistoryPreview = (options?: {
   // preview's first row for it must carry xterm's isWrapped flag and join the
   // previous line's last row during selection.
   let lineWrapFlags: boolean[] = [];
+  // Head index for amortized O(1) eviction without O(N) Array.shift() on each line.
+  let lineHead = 0;
   let currentStartsWrapped = false;
   let current = "";
   let cursor = 0;
@@ -495,11 +501,22 @@ export const createTerminalOutputHistoryPreview = (options?: {
     cursorCell = 0;
     currentStartsWrapped = false;
     // Never trim away the last retained line.
-    while (lines.length > maxLines || (totalChars > maxChars && lines.length > 1)) {
-      const dropped = lines.shift();
+    while (
+      lines.length - lineHead > maxLines
+      || (totalChars > maxChars && lines.length - lineHead > 1)
+    ) {
+      const dropped = lines[lineHead];
       if (dropped === undefined) break;
-      lineWrapFlags.shift();
+      // Clear vacated slots so evicted strings can be reclaimed before compaction.
+      lines[lineHead] = "";
+      lineWrapFlags[lineHead] = false;
+      lineHead += 1;
       totalChars -= dropped.length;
+    }
+    if (lineHead >= 256 && lineHead * 2 >= lines.length) {
+      lines = lines.slice(lineHead);
+      lineWrapFlags = lineWrapFlags.slice(lineHead);
+      lineHead = 0;
     }
   };
 
@@ -713,7 +730,10 @@ export const createTerminalOutputHistoryPreview = (options?: {
       let pieceEnd = offset + (maxChars - current.length);
       // A remainder no longer than the cap needs no boundary search: the
       // segment walk below would consume all of it and cut at its end.
-      if (pieceEnd - offset > pieceCap && span.length - offset > pieceCap) {
+      if (spanIsAscii && viewportCols > 0) {
+        // ASCII 字符各占一列，可直接按剩余列数切分。
+        pieceEnd = Math.min(pieceEnd, offset + Math.max(1, viewportCols - cursorCell));
+      } else if (pieceEnd - offset > pieceCap && span.length - offset > pieceCap) {
         const window = span.slice(offset, offset + pieceCap + WRAP_PROBE_UTF16_UNITS);
         let cutLength = 0;
         let end = window.length;
@@ -767,7 +787,7 @@ export const createTerminalOutputHistoryPreview = (options?: {
           fitting = firstGraphemeUnits(piece);
         }
       }
-      const pieceAscii = isAsciiOnly(fitting);
+      const pieceAscii = spanIsAscii || isAsciiOnly(fitting);
       const pieceWidth = fittingWidth
         ?? (pieceAscii ? fitting.length : stringCellWidth(fitting, widthTerm));
       const appending = cursor >= current.length;
@@ -1178,13 +1198,25 @@ export const createTerminalOutputHistoryPreview = (options?: {
     }
   };
 
-  const getLines = (): readonly string[] => (current ? [...lines, current] : lines);
+  const getRetainedLines = (): readonly string[] => (
+    lineHead === 0 ? lines : lines.slice(lineHead)
+  );
+
+  const getRetainedWrapFlags = (): readonly boolean[] => (
+    lineHead === 0 ? lineWrapFlags : lineWrapFlags.slice(lineHead)
+  );
+
+  const getLines = (): readonly string[] => {
+    const retained = getRetainedLines();
+    return current ? [...retained, current] : retained;
+  };
 
   const refreshPreviewCache = (cols: number) => {
     if (!cacheDirty && cacheCols === cols) return;
+    const retainedFlags = getRetainedWrapFlags();
     cacheRows = buildPreviewRows(
       getLines(),
-      current ? [...lineWrapFlags, currentStartsWrapped] : lineWrapFlags,
+      current ? [...retainedFlags, currentStartsWrapped] : retainedFlags,
       cols,
       widthTerm,
     );
@@ -1204,6 +1236,7 @@ export const createTerminalOutputHistoryPreview = (options?: {
     clear(): void {
       lines = [];
       lineWrapFlags = [];
+      lineHead = 0;
       currentStartsWrapped = false;
       current = "";
       openGrapheme = null;

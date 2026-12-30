@@ -47,7 +47,7 @@ import { materializeHostProxyProfile } from '../../domain/proxyProfiles';
 import { useVaultHostDeletion } from '../state/useVaultHostDeletion';
 import { buildSshDeepLinkConnectionHost, buildSshDeepLinkEphemeralHost, buildSshDeepLinkEphemeralHostFromSaved, buildSshDeepLinkHostDraft, findSshDeepLinkHost, parseSshDeepLink } from '../../domain/sshDeepLink';
 import { buildTelnetDeepLinkConnectionHost, buildTelnetDeepLinkEphemeralHostFromSaved, buildTelnetDeepLinkOpenHost, findTelnetDeepLinkHost, materializeTelnetDeepLinkMatchHost, parseTelnetDeepLink } from '../../domain/telnetDeepLink';
-import { buildJmsDeepLinkEphemeralHost, isSupportedJmsProtocol, parseJmsDeepLink } from '../../domain/jmsDeepLink';
+import { buildJmsDeepLinkEphemeralHost, parseJmsDeepLinkResult } from '../../domain/jmsDeepLink';
 import { applyEphemeralHostDistroUpdate, applyEphemeralHostsUpdate, splitHostsUpdateByEphemeral } from '../../domain/ephemeralHosts';
 import { prepareConnectionHost, temporaryConnectionPrepareOptions } from '../../domain/legacyAlgorithms';
 import { resolveHostAuth } from '../../domain/sshAuth';
@@ -66,9 +66,9 @@ import type { PaneMagnificationController } from '../../domain/paneMagnification
 import { isPluginViewEditingTarget } from '../state/pluginKeybindings';
 import { resolveCloseIntent } from '../state/resolveCloseIntent';
 import { resolveSnippetsShortcutIntent } from '../state/resolveSnippetsShortcutIntent';
-import { isPrimaryModifierWBinding, resolveWindowCommandCloseIntent } from '../state/windowCommandClose';
+import { isNativeCloseTabBound, resolveWindowCommandCloseIntent } from '../state/windowCommandClose';
 import type { SyncPayload } from '../../domain/sync';
-import { prepareSyncPayloadApply, buildLocalVaultPayloadAsync, hasMeaningfulSyncData } from '../syncPayload';
+import { prepareSyncPayloadApply, buildLocalVaultPayloadAsync, hasMeaningfulSyncData, type AiSessionSyncBaseline } from '../syncPayload';
 import {
   applyProtectedSyncPayload,
   ensureVersionChangeBackup,
@@ -264,6 +264,7 @@ export function AppSideEffects() {
     closeSession,
     closeSessions,
     closeWorkspace,
+    reopenLastClosedTab,
     updateSessionStatus,
     createWorkspaceWithHosts,
     createWorkspaceFromTargets,
@@ -293,6 +294,8 @@ export function AppSideEffects() {
     () => new Map(hosts.map((host) => [host.id, host])),
     [hosts],
   );
+  const hostByIdRef = useRef(hostById);
+  hostByIdRef.current = hostById;
   const terminalHosts = useMemo(
     () => (ephemeralHosts.length > 0 ? [...hosts, ...ephemeralHosts] : hosts),
     [hosts, ephemeralHosts],
@@ -509,7 +512,7 @@ export function AppSideEffects() {
   // on unrelated App-level state changes (which would churn the debounced
   // auto-sync useEffect dep chain).
   const handleApplySyncPayload = useCallback(
-    (payload: SyncPayload) =>
+    (payload: SyncPayload, aiSessionBaseline?: AiSessionSyncBaseline) =>
       applyProtectedSyncPayload({
         buildPreApplyPayload: () => buildCurrentSyncPayload(),
         prepareApply: () =>
@@ -517,7 +520,7 @@ export function AppSideEffects() {
             importVaultData: importDataFromString,
             importPortForwardingRules,
             onSettingsApplied: settings.rehydrateAllFromStorage,
-          }, { currentHosts: hosts }),
+          }, { currentHosts: hosts, aiSessionBaseline }),
         translateProtectiveBackupFailure: (message) =>
           t('cloudSync.localBackups.protectiveBackupFailed', { message }),
       }),
@@ -532,7 +535,7 @@ export function AppSideEffects() {
   );
 
   const handleApplyConvergentSyncPayload = useCallback(
-    (payload: SyncPayload, commitReplica: () => Promise<void>) =>
+    (payload: SyncPayload, commitReplica: () => Promise<void>, aiSessionBaseline?: AiSessionSyncBaseline) =>
       applyProtectedSyncPayload({
         buildPreApplyPayload: () => buildCurrentSyncPayload(),
         prepareApply: async () => {
@@ -541,7 +544,7 @@ export function AppSideEffects() {
             importVaultData: importDataFromString,
             importPortForwardingRules,
             onSettingsApplied: settings.rehydrateAllFromStorage,
-          }, { currentHosts: hosts });
+          }, { currentHosts: hosts, aiSessionBaseline });
           return async () => {
             await applyPreparedPayload();
             await commitReplica();
@@ -599,7 +602,37 @@ export function AppSideEffects() {
   });
 
   // Window controls - must be before update toast effect which uses openSettingsWindow
-  const { openSettingsWindow } = useWindowControls();
+  const { openSettingsWindow, isFullscreen, onFullscreenChanged } = useWindowControls();
+
+  // Sync host platform and fullscreen state to DOM so platform-aware chrome
+  // (such as macOS rounded window corners on outer split-pane focus borders)
+  // stays accurate across fullscreen transitions without per-pane polling.
+  useEffect(() => {
+    const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
+    if (isMac) {
+      document.documentElement.setAttribute('data-platform', 'darwin');
+    } else {
+      document.documentElement.removeAttribute('data-platform');
+      document.documentElement.removeAttribute('data-window-fullscreen');
+      return undefined;
+    }
+    let cancelled = false;
+    const syncFullscreen = (value: boolean) => {
+      if (value) {
+        document.documentElement.setAttribute('data-window-fullscreen', 'true');
+      } else {
+        document.documentElement.removeAttribute('data-window-fullscreen');
+      }
+    };
+    void isFullscreen().then((value) => {
+      if (!cancelled) syncFullscreen(!!value);
+    });
+    const unsubscribe = onFullscreenChanged((value) => syncFullscreen(!!value));
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [isFullscreen, onFullscreenChanged]);
   const _handleTrayJumpToSession = useEffectEvent((sessionId: string) => {
     return handleTrayJumpToSessionImpl(() => ({
       sessionId,
@@ -615,7 +648,7 @@ export function AppSideEffects() {
   const _handleTrayTogglePortForward = useEffectEvent((ruleId: string, start: boolean) => { return handleTrayTogglePortForwardImpl(() => ({ hasRuntimeTunnel, hosts, identities, keys, knownHosts: effectiveKnownHosts, portForwardingRules, resolveEffectiveHost, ruleId, start, startTunnel, stopTunnel, t, terminalSettings, toast, undefined }), ruleId, start); });
   const _handleTrayPanelConnect = useEffectEvent((hostId: string) => { return handleTrayPanelConnectImpl(() => ({ addConnectionLog, connectToHost, hostId, hosts, identities, keys, resolveEffectiveHost, resolveHostAuth, systemInfoRef, t, toast }), hostId); });
   const _handleTrayPanelConnectRequest = useEffectEvent((hostId: string) => { return handleTrayPanelConnectRequestImpl(() => ({ connectNow: _handleTrayPanelConnect, hostId, isVaultInitialized, queueConnect: (queuedHostId: string) => setPendingTrayPanelConnectHostIds((prev) => [...prev, queuedHostId]) }), hostId); });
-  const _handleGlobalHotkeyKeyDown = useEffectEvent((e: KeyboardEvent) => { return handleGlobalHotkeyKeyDownImpl(() => ({ HOTKEY_DEBUG, closeTabKeyStr, e, executeHotkeyAction, hotkeyScheme, keyBindings, matchesKeyBinding }), e); });
+  const _handleGlobalHotkeyKeyDown = useEffectEvent((e: KeyboardEvent) => { return handleGlobalHotkeyKeyDownImpl(() => ({ HOTKEY_DEBUG, e, executeHotkeyAction, hotkeyScheme, keyBindings, matchesKeyBinding }), e); });
   const _handleEscapeKeyDown = useEffectEvent((e: KeyboardEvent) => { return handleEscapeKeyDownImpl(() => ({ e, isQuickSwitcherOpen, setIsQuickSwitcherOpen }), e); });
 
   // Vault hosts for tray / auto-start; terminalHosts (vault + ephemeral) only for
@@ -1028,12 +1061,6 @@ export function AppSideEffects() {
 
   const copySessionToNewWindowWithCurrentShell = useCallback((sessionId: string) => { return copySessionToNewWindowWithCurrentShellImpl(() => ({ classifyLocalShellType, discoveredShells, netcattyBridge, resolveShellSetting, sessions, terminalSettings, t, toast }), sessionId); }, [sessions, terminalSettings, discoveredShells, t]);
 
-  const closeTabKeyStr = useMemo(() => {
-    if (hotkeyScheme === 'disabled') return null;
-    const closeTabBinding = keyBindings.find((binding) => binding.action === 'closeTab');
-    if (!closeTabBinding) return null;
-    return hotkeyScheme === 'mac' ? closeTabBinding.mac : closeTabBinding.pc;
-  }, [hotkeyScheme, keyBindings]);
 
   const confirmIfBusyLocalTerminal = useCallback(
     async (sessionIds: string[]): Promise<boolean> => { return confirmIfBusyLocalTerminalImpl(() => ({ netcattyBridge, sessionIds, sessions, t }), sessionIds); },
@@ -1109,12 +1136,14 @@ export function AppSideEffects() {
       fromEditorTabId,
       handleOpenSettingsRef,
       handleRequestCloseEditorTabRef,
+      hostsById: hostByIdRef.current,
       isEditorTabId,
       isPluginViewTabId,
       isQuickSwitcherOpen: isQuickSwitcherOpenRef.current,
       lastMoveFocusTimeRef,
       moveFocusInWorkspace,
       orderedTabs: orderedTabsRef.current,
+      reopenLastClosedTab,
       resolveCloseIntent,
       resolveSnippetsShortcutIntent,
       sessions: sessionsRef.current,
@@ -1146,6 +1175,7 @@ export function AppSideEffects() {
     closePluginViewTab,
     closeSession,
     closeWorkspace,
+    reopenLastClosedTab,
     createLocalTerminalWithCurrentShell,
     splitSessionWithCurrentShell,
     moveFocusInWorkspace,
@@ -1171,7 +1201,7 @@ export function AppSideEffects() {
       logViewIds: logViews.map((logView) => logView.id),
       pluginViewTabIds: pluginViewTabs.map((tab) => tab.id),
       hasOpenDialog: Boolean(topmostDialogClose),
-      closeTabShortcutEnabled: isPrimaryModifierWBinding(closeTabKeyStr, matchesKeyBinding, true),
+      closeTabShortcutEnabled: isNativeCloseTabBound(hotkeyScheme, keyBindings, true),
     });
 
     if (intent.kind === 'forwardShortcut') {
@@ -1204,7 +1234,7 @@ export function AppSideEffects() {
     }
 
     await netcattyBridge.get()?.windowClose?.();
-  }, [closeLogView, closeTabKeyStr, editorTabs, executeHotkeyAction, logViews, pluginViewTabs, sessions, workspaces]);
+  }, [closeLogView, editorTabs, executeHotkeyAction, hotkeyScheme, keyBindings, logViews, pluginViewTabs, sessions, workspaces]);
 
   useEffect(() => {
     // Cmd/Ctrl+W from the app menu arrives via IPC, not the keydown listener.
@@ -1755,16 +1785,16 @@ export function AppSideEffects() {
   const _processJmsDeepLink = useEffectEvent((payload: { url?: string }) => {
     startupLaunchIntentReceivedRef.current = true;
     const rawUrl = payload?.url || '';
-    const target = parseJmsDeepLink(rawUrl);
-    if (!target) {
-      toast.warning(t('deepLink.jms.invalid'));
+    const result = parseJmsDeepLinkResult(rawUrl);
+    if (result.ok === false) {
+      if (result.reason === 'unsupported_protocol') {
+        toast.warning(t('deepLink.jms.unsupported', { protocol: result.protocol }));
+      } else {
+        toast.warning(t('deepLink.jms.invalid'));
+      }
       return;
     }
-    if (!isSupportedJmsProtocol(target.protocol)) {
-      toast.warning(t('deepLink.jms.unsupported', { protocol: target.protocol }));
-      return;
-    }
-    const ephemeralHost = buildJmsDeepLinkEphemeralHost(target, {
+    const ephemeralHost = buildJmsDeepLinkEphemeralHost(result.target, {
       id: crypto.randomUUID(),
       now: Date.now(),
     });

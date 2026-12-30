@@ -69,6 +69,7 @@ import {
   installEraseInDisplayHandlers,
 } from "../clearTerminalViewport";
 import { pulseCopyOnSelectUserCommand } from "../copyOnSelect";
+import { writeClipboardTextWithFallback } from "../../../application/state/useClipboardBackend";
 import { getTerminalSelectionForClipboard } from "../normalizeTerminalSelection";
 import {
   createKittyKeyboardSessionStateStore,
@@ -104,9 +105,14 @@ import { optionArrowWordJumpSequence } from "./optionArrowWordJump";
 import { commandArrowLineJumpSequence } from "./commandArrowLineJump";
 import { optionYankLastArgSequence } from "./optionYankLastArg";
 import { watchDevicePixelRatio } from "./rendererDprWatch";
-import { dispatchWin32InputModeEvent } from "./win32InputMode";
+import {
+  deferredWin32InputPair,
+  dispatchWin32InputModeEvent,
+  isWin32SyntheticDummyKeyEvent,
+} from "./win32InputMode";
 import { shouldDeferWebglUntilVisible } from "./webglRendererPolicy";
 import {
+  createBoundedLigaturesAddon,
   createTerminalLigatureController,
   terminalFontLigaturesEnabled,
 } from "./terminalFontLigatures";
@@ -129,9 +135,11 @@ import {
   shouldSendShiftEnterText,
 } from "./shiftEnterText";
 import {
+  deferredNativeKittySequence,
   isUnchangedDeferredImeTextInput,
   shouldBlockKeyPressForImeTextInput,
   shouldCommitDeferredImeTextInput,
+  shouldDeferCandidateSelectionKeyDownForLinuxIme,
   shouldDeferKeyDownForImeTextInput,
   resolveDeferredKeyupRelease,
   shouldDiscardStaleDeferredImeTextInput,
@@ -279,6 +287,65 @@ const resolveKittyKeyboardModeState = (
   return kittyKeyboardStates.resolve(owner, ctx.deferWebglUntilReplayComplete === true);
 };
 
+type DetachedDisposedKittyBroadcastState = {
+  sessionId: string;
+  kittyProtocolEnabled: boolean;
+  kittyMode: KittyKeyboardModeState;
+  applicationCursorMode: boolean;
+  win32InputMode: boolean;
+  nativeKittyPreservesShiftEnter: boolean;
+  backspaceBehavior: Host["backspaceBehavior"];
+  sessionRef: MutableRefObject<string | null>;
+  statusRef: MutableRefObject<TerminalSession["status"]>;
+  terminalSettingsRef: MutableRefObject<TerminalSettings | undefined>;
+  passwordPromptActiveRef?: MutableRefObject<boolean>;
+  broadcastPasswordBypassRef?: MutableRefObject<boolean>;
+  terminalBackend: TerminalBackendApi;
+  encodedKeys: Set<string>;
+  legacySuppressedKeys: Set<string>;
+  win32ShiftEnterTextKeys: Set<string>;
+};
+
+/**
+ * Keeps broadcast input working while a connected terminal is hibernated
+ * without closing over `createXTermRuntime`, `term`, or any DOM/buffer state.
+ */
+const registerDetachedDisposedKittyBroadcastHandler = (
+  state: DetachedDisposedKittyBroadcastState,
+): void => {
+  const detachedHandler = createKittyKeyboardBroadcastHandler({
+    resolveOptions: () => ({
+      kittyProtocolEnabled: state.kittyProtocolEnabled,
+      kittyMode: state.kittyMode,
+      applicationCursorMode: state.applicationCursorMode,
+      encodedKeys: state.encodedKeys,
+      legacySuppressedKeys: state.legacySuppressedKeys,
+      win32InputMode: state.win32InputMode,
+      shiftEnterSettings: state.terminalSettingsRef.current,
+      nativeKittyPreservesShiftEnter: state.nativeKittyPreservesShiftEnter,
+      win32ShiftEnterTextKeys: state.win32ShiftEnterTextKeys,
+    }),
+    getSessionId: () => state.sessionRef.current,
+    isSensitiveInput: () => state.passwordPromptActiveRef?.current === true
+      && state.broadcastPasswordBypassRef?.current !== true,
+    isConnected: () => state.statusRef.current === "connected",
+    isRuntimeDisposed: () => true,
+    interruptSession: state.terminalBackend.interruptSession
+      ? (id) => state.terminalBackend.interruptSession?.(id)
+      : undefined,
+    writeDisposed: (id, data, writeOptions) => state.terminalBackend.writeToSession(
+      id,
+      mapTerminalBackspaceInput(data, state.backspaceBehavior),
+      {
+        sensitive: state.passwordPromptActiveRef?.current === true
+          || writeOptions?.sensitive === true,
+      },
+    ),
+    writeActive: () => {},
+  });
+  registerKittyKeyboardBroadcastHandler(state.sessionId, detachedHandler);
+};
+
 export type XTermRuntime = {
   term: XTerm;
   fitAddon: FitAddon;
@@ -306,7 +373,7 @@ export type XTermRuntime = {
    * not been created yet. Idempotent; a no-op when WebGL is disabled or already
    * active. Called when a deferred pane first becomes visible.
    */
-  ensureWebglRenderer: () => void;
+  ensureWebglRenderer: () => boolean;
   /** Drop the WebGL addon while keeping the terminal alive (soft-hide). */
   suspendWebglRenderer: () => void;
   /**
@@ -732,6 +799,13 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     _core?: {
       _renderService?: {
         _renderer?: MaybeRenderer;
+        dimensions?: {
+          device?: {
+            cell?: {
+              width?: number;
+            };
+          };
+        };
       };
     };
     options?: {
@@ -864,8 +938,8 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     if (event.clipboardData) {
       event.clipboardData.setData("text/plain", previewSelection);
     } else {
-      void navigator.clipboard.writeText(previewSelection).catch((err) => {
-        logger.warn("[XTerm] History preview copy failed:", err);
+      void writeClipboardTextWithFallback(previewSelection).then((ok) => {
+        if (!ok) logger.warn("[XTerm] History preview copy failed");
       });
     }
     event.preventDefault();
@@ -890,8 +964,8 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     if (event.clipboardData) {
       event.clipboardData.setData("text/plain", selection);
     } else {
-      void navigator.clipboard.writeText(selection).catch((err) => {
-        logger.warn("[XTerm] Normalized native copy failed:", err);
+      void writeClipboardTextWithFallback(selection).then((ok) => {
+        if (!ok) logger.warn("[XTerm] Normalized native copy failed");
       });
     }
     event.preventDefault();
@@ -961,8 +1035,29 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
   // The ligatures addon sets font-feature-settings on the terminal element.
   // WebGL's glyph atlas inherits that only when the atlas is created, so this
   // has to run before the first WebGL load. Later toggles rebuild WebGL.
+  // Wrap the addon's character joiner so unbounded horizontal-rule ligatures
+  // (e.g. `nvidia-smi` `+---...---+` borders) cannot exceed WebGL's 512px
+  // normal atlas page and trigger a 16384x16384 (~2 GiB) overflow atlas.
   const ligatures = createTerminalLigatureController({
-    createAddon: () => new LigaturesAddon(),
+    createAddon: () =>
+      createBoundedLigaturesAddon(new LigaturesAddon(), {
+        getDeviceCellWidth: () => {
+          const measured = (term as IntrospectableTerminal)._core?._renderService
+            ?.dimensions?.device?.cell?.width;
+          if (typeof measured === "number" && Number.isFinite(measured) && measured > 0) {
+            return measured;
+          }
+          const fontSize =
+            typeof term.options.fontSize === "number" && Number.isFinite(term.options.fontSize) && term.options.fontSize > 0
+              ? term.options.fontSize
+              : 14;
+          const dpr =
+            typeof window !== "undefined" && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
+              ? window.devicePixelRatio
+              : 1;
+          return fontSize * dpr;
+        },
+      }),
     loadAddon: (addon) => term.loadAddon(addon),
     isWebglActive: () => webglLoaded,
     recreateWebgl: reloadWebglRenderer,
@@ -1185,8 +1280,8 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     if (ctx.isRestoringSelectionRef?.current) return;
     const selection = getHistoryPreviewSelectionFromRoot(ctx.container);
     if (selection) {
-      void navigator.clipboard.writeText(selection).catch((err) => {
-        logger.warn("[XTerm] History preview copy-on-select failed:", err);
+      void writeClipboardTextWithFallback(selection).then((ok) => {
+        if (!ok) logger.warn("[XTerm] History preview copy-on-select failed");
       });
     }
   };
@@ -1753,6 +1848,7 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
 
   let kittyCompositionPending = false;
   let kittyCompositionClearTimer: number | undefined;
+  let imeNativeSequence: string | null = null;
   let imeTextInputDeferredKey: string | null = null;
   let imeTextInputDeferredKittyEvent: KittyKeyboardEvent | null = null;
   let win32InputModePendingEvent: {
@@ -1763,6 +1859,7 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
   } | null = null;
   const win32InputModeForwardedKeys = new Map<string, KittyKeyboardForwardedPress>();
   const kittyForwardedKeys = new Map<string, KittyKeyboardForwardedPress>();
+  const suppressedKeyUpIdentities = new Set<string>();
   const broadcastForwardedKeys = new Map<string, KittyKeyboardForwardedPress>();
   const win32BroadcastForwardedKeys = new Map<string, KittyKeyboardForwardedPress>();
   // Command+Period interrupt presses are recorded under their normalized Ctrl+C identity
@@ -1782,6 +1879,7 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
   let broadcastLegacyDataPending: string | null = null;
   let broadcastLegacyDataClearTimer: number | undefined;
   const clearImeTextInputDeferral = () => {
+    imeNativeSequence = null;
     imeTextInputDeferredKey = null;
     imeTextInputDeferredKittyEvent = null;
   };
@@ -1821,6 +1919,7 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
   });
 
   const commitImeTextInput = (text: string) => {
+    const nativeSequence = imeNativeSequence;
     const deferredKey = imeTextInputDeferredKey;
     const deferredKittyEvent = imeTextInputDeferredKittyEvent;
     clearImeTextInputDeferral();
@@ -1836,20 +1935,42 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
       term.clearSelection();
     }
 
+    // ConPTY expects INPUT_RECORD pairs for typed punctuation (#4919). Feed
+    // xterm's native encoding through onData for the usual broadcast and
+    // command tracking. Replaying DOM events here would reset insertText dedupe.
+    if (term.modes.win32InputMode && deferredKittyEvent &&
+        isUnchangedDeferredImeTextInput(deferredKey, text)) {
+      const pair = deferredWin32InputPair(term, deferredKittyEvent);
+      if (pair) {
+        win32InputModePendingEvent = { event: deferredKittyEvent, logicalData: text };
+        term.input(pair.down, false);
+        win32InputModeForwardedKeys.delete(deferredKittyEvent.code || deferredKittyEvent.key);
+        win32InputModePendingEvent = {
+          event: { ...deferredKittyEvent, type: "keyup" }, logicalData: null,
+        };
+        term.input(pair.up, false);
+        win32InputModePendingEvent = null;
+        return;
+      }
+    }
+
     // Unchanged ASCII must keep the Kitty press/release path. Composition
     // encoding under report-all emits unidentified CSI 0 u (or associated
     // text without a physical key), so ordinary punctuation breaks in TUIs.
+    // Unchanged CJK glyphs use the literal/composition path below so Kitty
+    // cannot turn the physical key back into ASCII (#4653).
     if (
       isUnchangedDeferredImeTextInput(deferredKey, text) &&
       deferredKittyEvent &&
-      !term.modes.win32InputMode &&
-      kittyKeyboardProtocolEnabled
+      !term.modes.win32InputMode
     ) {
       const pressEvent: KittyKeyboardEvent = {
         ...deferredKittyEvent,
         type: "keydown",
       };
-      const sequence = encodeKittyKeyEvent(kittyKeyboardMode, pressEvent);
+      const sequence = kittyKeyboardProtocolEnabled
+        ? encodeKittyKeyEvent(kittyKeyboardMode, pressEvent)
+        : nativeSequence;
       if (sequence) {
         const identity = pressEvent.code || pressEvent.key;
         upsertKittyKeyboardForwardedPress(
@@ -1953,12 +2074,15 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
   const armImeTextInputDeferral = (event: KeyboardEvent) => {
     clearImeTextInputDeferral();
     clearBroadcastLegacyDataPending();
-    // Wait for insertText (full-width) before keyup; keyup/blur flushes ASCII
-    // when the IME did not remap the key (English punctuation mode).
+    // Wait for insertText before keyup; keyup/blur flushes the original glyph
+    // when the IME did not remap the key.
     imeTextInputDeferredKey = event.key;
     // Keep the physical key even when the source is not in Kitty mode so
     // broadcast targets can still receive paired key events.
     imeTextInputDeferredKittyEvent = toKittyKeyboardEvent(event);
+    if (!kittyKeyboardProtocolEnabled) {
+      imeNativeSequence = deferredNativeKittySequence(term, event);
+    }
   };
   /**
    * Emit the paired release for a forwarded press, locally and to broadcast
@@ -2023,6 +2147,16 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
   };
 
   term.attachCustomKeyEventHandler((e: KeyboardEvent) => {
+    // Drop synthetic Win32 menu-masking / dummy virtual key events (e.g. VK 0xE8
+    // from KwikPaste, 0xFF from TieZ/PowerToys, 0x07 from AutoHotkey) before
+    // xterm's Win32InputMode encodes them into CSI <vk>;0;0;..._ records that
+    // PSReadLine turns into stray characters (#4861). Return false immediately
+    // without preventDefault/stopPropagation so OS/clipboard handling is intact
+    // and neither keydown nor keyup leaks to xterm or Win32 tracking maps.
+    if (term.modes.win32InputMode && isWin32SyntheticDummyKeyEvent(e)) {
+      return false;
+    }
+
     // Preserve mouse selection across keystrokes when enabled. xterm.js
     // unconditionally clears the selection on user input
     // (SelectionService.ts: coreService.onUserInput → clearSelection).
@@ -2109,6 +2243,7 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
       );
       const identity = kittyKeyIdentity(releaseEvent);
       const hasForwardedWin32KeyDown = win32InputModeForwardedKeys.delete(identity);
+      const hasSuppressedKeyUp = suppressedKeyUpIdentities.delete(identity);
       if (broadcastLegacyDataPending === identity) clearBroadcastLegacyDataPending();
       if (term.modes.win32InputMode) {
         // Broadcast peers may still need a paired Kitty release for a keydown
@@ -2129,6 +2264,11 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
         };
         return true;
       }
+      if (hasSuppressedKeyUp) {
+        e.preventDefault();
+        e.stopPropagation();
+        return false;
+      }
       if (releaseForwardedKittyPress(toKittyKeyboardEvent(releaseEvent)) || releasedInterrupt) {
         e.preventDefault();
         e.stopPropagation();
@@ -2145,6 +2285,7 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
         imeTextInputDeferredKey,
         e,
         imeTextInputDeferredKittyEvent?.keyCode ?? null,
+        imeTextInputDeferredKittyEvent?.code ?? null,
       )
     ) {
       return false;
@@ -2534,7 +2675,7 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
                 term,
                 ctx.terminalSettingsRef.current?.normalizeTextOnCopy ?? true,
               );
-              if (selection) navigator.clipboard.writeText(selection);
+              if (selection) void writeClipboardTextWithFallback(selection);
               break;
             }
             case "paste": {
@@ -2630,11 +2771,47 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
       return false;
     }
 
-    // Sogou/macOS CJK punctuation: keydown still reports ASCII "," while the
-    // full-width "，" arrives on insertText. Returning false (without
-    // preventDefault) stops xterm/Kitty from sending the half-width key so the
-    // input listener can commit the real glyph (#2833).
-    if (shouldDeferKeyDownForImeTextInput(e)) {
+    // Claim Ctrl+Insert as clipboard copy before Kitty/Win32 or xterm can
+    // encode it as an Insert key (under Windows ConPTY win32InputMode, letting
+    // xterm encode Ctrl+Insert clears the selection, cancels copyOnSelect, and
+    // leaks ESC[2;5~ / "5~" into nested shells when selection tools like Doubao
+    // inject Ctrl+Insert), while preserving user shortcut precedence (#4351).
+    if (
+      e.key === "Insert" && e.ctrlKey
+      && !e.shiftKey && !e.altKey && !e.metaKey
+    ) {
+      suppressedKeyUpIdentities.add(kittyKeyIdentity(e));
+      e.preventDefault();
+      e.stopPropagation();
+      const selection = previewSelection || getTerminalSelectionForClipboard(
+        term,
+        ctx.terminalSettingsRef.current?.normalizeTextOnCopy ?? true,
+      );
+      if (selection) {
+        void Promise.resolve(navigator.clipboard?.writeText?.(selection)).catch(() => {});
+      }
+      return false;
+    }
+
+    // Sogou/macOS reports ASCII "," before insertText commits "，" (#2833);
+    // macOS Pinyin halfwidth mode reports the inverse (#4653). Returning false
+    // (without preventDefault) stops xterm/Kitty from sending the keydown glyph
+    // so the input listener can commit the real glyph.
+    // Linux fcitx candidate selection by digit 1-9 has the same shape: the raw
+    // digit keydown precedes the commit, and letting xterm send it drops the
+    // candidate (#6036). Space confirms the first candidate too, and in a TUI
+    // with a Kitty keyboard protocol active its keydown is encoded/sent and
+    // preventDefaulted below (Netcatty's encoder under report-all, or xterm's
+    // native Kitty evaluator for any non-zero flag set) unless deferred first.
+    if (
+      shouldDeferKeyDownForImeTextInput(e) ||
+      shouldDeferCandidateSelectionKeyDownForLinuxIme(
+        e,
+        platform === "linux",
+        kittySequenceForKeyDown !== null ||
+          readNativeKittyKeyboardFlags(term) > 0,
+      )
+    ) {
       armImeTextInputDeferral(e);
       return false;
     }
@@ -2949,6 +3126,7 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     win32InputModePendingEvent = null;
     win32InputModeForwardedKeys.clear();
     kittyForwardedKeys.clear();
+    suppressedKeyUpIdentities.clear();
     // broadcastForwardedKeys is retained so pending peer releases still pair
     // after a reconnect; keep the aliases whose normalized press is still
     // owed a broadcast release, otherwise the physical keyup can no longer
@@ -2987,9 +3165,11 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
         kittyKeyboardLockState,
       );
       kittyForwardedKeys.clear();
+      suppressedKeyUpIdentities.clear();
       win32InputModePendingEvent = null;
     } else {
       win32InputModeForwardedKeys.clear();
+      suppressedKeyUpIdentities.clear();
       flushKittyKeyboardBroadcastReleases(
         kittyForwardedKeys,
         (input) => {
@@ -3295,7 +3475,7 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
       writeWin32InputModeEvent(event, logicalData, writeOptions);
     },
   });
-  registerKittyKeyboardBroadcastHandler(
+  const disposeKittyKeyboardBroadcast = registerKittyKeyboardBroadcastHandler(
     ctx.sessionId,
     // Forward the dispatch options (#3488): source-prompt fan-outs tag their
     // payload with sourceSensitive / beforeUrgentInterrupt, and dropping the
@@ -3481,8 +3661,8 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
       const binary = atob(payload);
       const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
       const text = new TextDecoder().decode(bytes);
-      navigator.clipboard.writeText(text).catch((err) => {
-        logger.warn('[XTerm] OSC 52 clipboard write failed:', err);
+      void writeClipboardTextWithFallback(text).then((ok) => {
+        if (!ok) logger.warn('[XTerm] OSC 52 clipboard write failed');
       });
       logger.debug('[XTerm] OSC 52 clipboard write', { length: text.length });
     } catch (err) {
@@ -3605,6 +3785,28 @@ export const createXTermRuntime = (ctx: CreateXTermRuntimeContext): XTermRuntime
     invalidatePendingPasteDraft,
     dispose: () => {
       runtimeDisposed = true;
+      disposeKittyKeyboardBroadcast();
+      if (ctx.statusRef.current === "connected" && ctx.sessionRef.current) {
+        registerDetachedDisposedKittyBroadcastHandler({
+          sessionId: ctx.sessionId,
+          kittyProtocolEnabled: kittyKeyboardProtocolEnabled,
+          kittyMode: kittyKeyboardMode,
+          applicationCursorMode: Boolean(term.modes?.applicationCursorKeysMode),
+          win32InputMode: Boolean(term.modes?.win32InputMode),
+          nativeKittyPreservesShiftEnter: !kittyKeyboardProtocolEnabled
+            && nativeKittyKeyboardPreservesShiftEnter(readNativeKittyKeyboardFlags(term)),
+          backspaceBehavior: ctx.host.backspaceBehavior,
+          sessionRef: ctx.sessionRef,
+          statusRef: ctx.statusRef,
+          terminalSettingsRef: ctx.terminalSettingsRef,
+          passwordPromptActiveRef: ctx.passwordPromptActiveRef,
+          broadcastPasswordBypassRef: ctx.broadcastPasswordBypassRef,
+          terminalBackend: ctx.terminalBackend,
+          encodedKeys: broadcastEncodedKeys,
+          legacySuppressedKeys: broadcastLegacySuppressedKeys,
+          win32ShiftEnterTextKeys: broadcastWin32ShiftEnterTextKeys,
+        });
+      }
       disposeLinePasteHandler?.();
       disposePasteWriteReceipts?.();
       pendingLinePastes.clear();

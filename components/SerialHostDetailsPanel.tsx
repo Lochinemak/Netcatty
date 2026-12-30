@@ -3,10 +3,11 @@
  * A dedicated editor for serial port hosts (distinct from SSH HostDetailsPanel)
  */
 import { ChevronDown, ChevronUp, Eye, EyeOff, Save, Tag, Usb, X } from 'lucide-react';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../application/i18n/I18nProvider';
 import { useTerminalBackend } from '../application/state/useTerminalBackend';
 import type { GroupConfig, Host, SerialConfig, SerialFlowControl, SerialParity } from '../domain/models';
+import { resolveHostGroupForSave } from '../domain/hostGroupPathMutations';
 import {
   resolveSerialBackspaceFormValue,
   resolveSerialBackspaceOverrideOnSave,
@@ -28,6 +29,7 @@ import {
   type AsidePanelResizeProps,
 } from './ui/aside-panel';
 import { HostNotesEditor } from './host/HostNotesEditor';
+import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 import { cn } from '../lib/utils';
 
 interface SerialPort {
@@ -111,6 +113,7 @@ export const SerialHostDetailsPanel: React.FC<SerialHostDetailsPanelPropsWithRes
   const [charset, setCharset] = useState(initialData.charset || 'UTF-8');
   const [tags, setTags] = useState<string[]>(initialData.tags || []);
   const [group, setGroup] = useState(initialData.group || '');
+  const originalGroupRef = useRef(initialData.group || '');
   const [notes, setNotes] = useState(initialData.notes ?? '');
 
   const loadPorts = useCallback(async () => {
@@ -166,7 +169,7 @@ export const SerialHostDetailsPanel: React.FC<SerialHostDetailsPanelPropsWithRes
         ? (passwordCleared ? undefined : password)
         : (initialData.password ?? undefined),
       tags,
-      group,
+      group: resolveHostGroupForSave(group, originalGroupRef.current, group !== originalGroupRef.current),
       charset,
       serialConfig: config,
       backspaceBehavior: undefined,
@@ -332,19 +335,23 @@ export const SerialHostDetailsPanel: React.FC<SerialHostDetailsPanelPropsWithRes
             />
             <div className="absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-0.5">
               {(initialData.password !== undefined || password !== '') && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPassword('');
-                    setPasswordChanged(true);
-                    setPasswordCleared(true);
-                  }}
-                  title={t('serial.field.clearPassword')}
-                  aria-label={t('serial.field.clearPassword')}
-                  className="p-1 text-muted-foreground hover:text-foreground transition-colors"
-                >
-                  <X size={14} />
-                </button>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPassword('');
+                        setPasswordChanged(true);
+                        setPasswordCleared(true);
+                      }}
+                      aria-label={t('serial.field.clearPassword')}
+                      className="p-1 text-muted-foreground hover:text-foreground transition-colors"
+                    >
+                      <X size={14} />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent>{t('serial.field.clearPassword')}</TooltipContent>
+                </Tooltip>
               )}
               <button
                 type="button"

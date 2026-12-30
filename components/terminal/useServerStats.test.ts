@@ -35,7 +35,7 @@ test("server stats polling does not stop when its terminal is in the background"
 test("server stats keep last snapshot when all consumers pause", () => {
   const source = readFileSync(new URL("../../application/state/useServerStats.ts", import.meta.url), "utf8");
   const reconcileStart = source.indexOf("function reconcileSharedServerStatsSession");
-  const idleBranch = source.indexOf("if (activeClients.length === 0)", reconcileStart);
+  const idleBranch = source.indexOf("if (activeClients.length === 0 || isServerStatsDocumentHidden())", reconcileStart);
   const nextFunction = source.indexOf("\nfunction ", reconcileStart + 1);
   const idleBody = source.slice(idleBranch, nextFunction === -1 ? undefined : nextFunction);
 
