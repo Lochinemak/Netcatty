@@ -568,6 +568,7 @@ function AppViewInner({ domains }: AppViewProps) {
         onDuplicateSession={duplicateSessionWithCurrentShell}
         tabDoubleClickBehavior={terminalSettings.tabDoubleClickBehavior}
         onCopySessionToNewWindow={copySessionToNewWindowWithCurrentShell}
+        onConvertSessionToWorkspace={convertSessionToWorkspace}
         onEditHost={handleEditHostFromOverlay}
         onRenameWorkspace={startWorkspaceRename}
         onCopyWorkspace={copyWorkspaceWithCurrentShell}

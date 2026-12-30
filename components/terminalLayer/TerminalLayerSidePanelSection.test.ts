@@ -280,6 +280,10 @@ test('moving a stable portal host restores focus to its active input', () => {
 test('the covered side-panel shell cannot receive keyboard focus', () => {
   const source = readFileSync(new URL('./TerminalLayerSidePanelSection.tsx', import.meta.url), 'utf8');
 
+  assert.match(source, /const activeMagnifiedPane =/);
+  assert.match(source, /inert=\{activeMagnifiedPane \? true : undefined\}/);
+});
+
 test('closed side panel skips getBoundingClientRect on tab switches, resize, and DOM mutations until opened', async () => {
   const dom = new JSDOM(
     '<!doctype html><html><body><div id="terminal-layer" data-section="terminal-layer"><div data-section="terminal-workspace-row"><div data-section="terminal-workspace-column"></div></div><div id="mount-root"></div></div></body></html>',
@@ -512,11 +516,6 @@ test('closed side panel skips getBoundingClientRect on tab switches, resize, and
       else Reflect.deleteProperty(globalThis, key);
     }
   }
-});
-
-
-  assert.match(source, /const activeMagnifiedPane =/);
-  assert.match(source, /inert=\{activeMagnifiedPane \? true : undefined\}/);
 });
 
 test('split pane hosts strictly clip each tool and do not use the side panel root as a portal fallback', () => {
