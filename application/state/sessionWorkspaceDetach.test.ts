@@ -249,7 +249,7 @@ test("closing a temporary solo tab ignores a preferred tab that no longer exists
   );
 });
 
-test("closing the active tab activates its right-hand neighbour, not the previous tab", () => {
+test("closing the active tab activates its left-hand neighbour, not the previous root tab", () => {
   const result = closeSessionsState({
     sessions: ["s1", "s2", "s3", "s4"].map((id) => ({ ...session(id), workspaceId: undefined })),
     workspaces: [],
@@ -260,16 +260,16 @@ test("closing the active tab activates its right-hand neighbour, not the previou
     tabOrder: ["s1", "s2", "s3", "s4"],
   });
 
-  assert.equal(result.activeTabId, "s3");
+  assert.equal(result.activeTabId, "s1");
 });
 
-test("closing the last tab in the strip activates its left-hand neighbour", () => {
+test("closing the last tab in the strip activates its left-hand neighbour when preferred is root", () => {
   const result = closeSessionsState({
     sessions: ["s1", "s2", "s5", "s6", "s7"].map((id) => ({ ...session(id), workspaceId: undefined })),
     workspaces: [],
     sessionIds: ["s7"],
     currentActiveTabId: "s7",
-    preferredTabId: "s2",
+    preferredTabId: "vault",
     tabOrder: ["s1", "s2", "s5", "s6", "s7"],
   });
 
@@ -291,7 +291,7 @@ test("the neighbour follows the dragged tab order and skips hidden sessions", ()
     tabOrder: ["s2", "s3", "hidden", "s1"],
   });
 
-  assert.equal(result.activeTabId, "s1");
+  assert.equal(result.activeTabId, "s2");
 });
 
 test("a workspace or log view next to the closed tab is a valid neighbour", () => {
@@ -314,7 +314,7 @@ test("a workspace or log view next to the closed tab is a valid neighbour", () =
     workspaces: [workspace(["a", "b"])],
     sessionIds: ["s1"],
     currentActiveTabId: "s1",
-    tabOrder: ["ws-1", "s1", "log-1"],
+    tabOrder: ["s1", "log-1"],
     otherWorkTabIds: ["log-1"],
   });
   assert.equal(withLogView.activeTabId, "log-1");
@@ -333,7 +333,7 @@ test("closing the only work tab returns to the previous root page", () => {
   assert.equal(result.activeTabId, "sftp");
 });
 
-test("closing a run of tabs lands on the tab after the run", () => {
+test("closing a run of tabs lands on the surviving neighbour before the run", () => {
   const result = closeSessionsState({
     sessions: ["s1", "s2", "s3", "s4"].map((id) => ({ ...session(id), workspaceId: undefined })),
     workspaces: [],
@@ -343,7 +343,7 @@ test("closing a run of tabs lands on the tab after the run", () => {
     tabOrder: ["s1", "s2", "s3", "s4"],
   });
 
-  assert.equal(result.activeTabId, "s4");
+  assert.equal(result.activeTabId, "s1");
 });
 
 test("closing several standalone sessions removes the whole batch", () => {

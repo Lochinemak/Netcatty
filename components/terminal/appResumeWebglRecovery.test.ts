@@ -41,7 +41,7 @@ const assertRecoverTerminalOnAppResumeOrder = (source: string): void => {
 
 test("app resume handlers flush backlog and recover the terminal renderer before refit", () => {
   const source = readFileSync(new URL("./useTerminalEffects.ts", import.meta.url), "utf8");
-  const resumeEffectIndex = source.indexOf("const recoverWebglRendererOnAppResume = () => {");
+  const resumeEffectIndex = source.indexOf("const recoverWebglRendererOnAppResume =");
   const resumeEffectEnd = source.indexOf("// Only register the snippet executor", resumeEffectIndex);
   const resumeEffectSource = source.slice(resumeEffectIndex, resumeEffectEnd);
 
@@ -50,11 +50,11 @@ test("app resume handlers flush backlog and recover the terminal renderer before
   assertRecoverTerminalOnAppResumeOrder(source);
   assert.match(
     resumeEffectSource,
-    /const handleVisibilityChange = \(\) => \{\s*if \(document\.visibilityState !== 'visible'\) \{\s*syncOutputPressureVisibility\(\);\s*return;\s*\}\s*recoverTerminalOnAppResume\(\);\s*\};/,
+    /const handleVisibilityChange = \(\) => \{\s*if \(document\.visibilityState !== 'visible'\) \{\s*wasDocumentHidden = true;\s*syncOutputPressureVisibility\(\);\s*return;\s*\}\s*recoverTerminalOnAppResume\(\);\s*\};/,
   );
   assert.match(
     resumeEffectSource,
-    /const handleWindowFocus = \(\) => \{\s*recoverTerminalOnAppResume\(\);\s*\};/,
+    /const handleWindowFocus = \(\) => \{\s*if \(wasDocumentHidden \|\| document\.visibilityState !== 'visible'\) \{\s*recoverTerminalOnAppResume\(\);\s*return;\s*\}/,
   );
   assert.match(
     resumeEffectSource,

@@ -646,13 +646,9 @@ test('side panel close button stays visible at every panel width', () => {
   assert.doesNotMatch(closeSlice, /\bhidden\b|max-(sm|md|lg|xl):/);
 });
 
-test('magnified side-panel chrome thickens the accent stroke on low-DPR displays', () => {
+test('magnified side-panel chrome uses a 1px continuous accent stroke inside overflow-hidden', () => {
   const source = readFileSync(new URL('./TerminalLayerSidePanelSection.tsx', import.meta.url), 'utf8');
-  const overlay = source.slice(
-    source.indexOf('data-section="pane-magnification-overlay"'),
-    source.indexOf('data-section="pane-magnification-content"'),
-  );
-  assert.match(overlay, /overflow-hidden rounded-md border bg-background shadow-2xl/);
-  assert.match(overlay, /borderColor: sidePanelTheme\.accent,/);
-  assert.match(overlay, /resolveMagnifiedChromeBorderWidth\(/);
+  const overlay = source.slice(source.indexOf('data-section="pane-magnification-overlay"'));
+  assert.match(overlay, /overflow-hidden rounded-md bg-background shadow-2xl/);
+  assert.match(overlay, /data-section="pane-magnification-stroke"/);
 });

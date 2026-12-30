@@ -5,6 +5,7 @@ import {
   createTerminalSessionStarters,
   getMissingChainHostIds,
 } from "./createTerminalSessionStarters";
+import { createMockTerminalBackend } from "./testSupport/starterHarness";
 import { createPromptLineBreakState } from "./promptLineBreak";
 import { resolveStartupCommand } from "./terminalStartupCommands";
 import { pasteTextIntoTerminal } from "./terminalUserPaste";

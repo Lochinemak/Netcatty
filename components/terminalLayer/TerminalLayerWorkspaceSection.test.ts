@@ -12,7 +12,7 @@ import { TerminalLayerWorkspaceSection } from "./TerminalLayerWorkspaceSection.t
 test("terminal pane chrome uses an inner rounded 1px theme-accent border while retaining overflow clipping", () => {
   const source = readFileSync(new URL("./TerminalLayerSupport.tsx", import.meta.url), "utf8");
   const paneSource = source.slice(source.indexOf('data-section="terminal-split-pane"'), source.indexOf('TerminalPane.displayName'));
-  const hostSource = paneSource.slice(0, paneSource.indexOf("<LazyLoadBoundary"));
+  const hostSource = paneSource.slice(0, paneSource.indexOf(">\n") + 1);
   const strokeSource = paneSource.slice(paneSource.indexOf("{magnifiedSurfaceBounds && ("));
 
   assert.match(hostSource, /^\s*magnifiedSurfaceBounds && "overflow-hidden rounded-md shadow-2xl \[clip-path:inset\(0_round_0\.375rem\)\]",$/m);
