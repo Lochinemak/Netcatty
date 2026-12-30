@@ -142,6 +142,7 @@ export const ProviderConfigForm: React.FC<{
   const probeRequestIdRef = useRef(0);
 
   const preset = PROVIDER_PRESETS[provider.providerId];
+  const fixedProtocol = Boolean((preset as { fixedProtocol?: boolean } | undefined)?.fixedProtocol);
   const resolvedStyle: ProviderStyle = form.style || resolveProviderStyle({ providerId: provider.providerId });
   const resolvedBaseURL = provider.providerId === "ollama"
     ? normalizeOllamaSdkBaseURL(form.baseURL || preset?.defaultBaseURL || "")

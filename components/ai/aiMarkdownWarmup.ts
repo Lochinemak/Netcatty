@@ -199,7 +199,7 @@ export function scheduleAiMarkdownWarmup(options?: {
   };
 
   const removeListeners = () => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || typeof window.removeEventListener !== 'function') return;
     window.removeEventListener('focusin', onFocusIn);
     window.removeEventListener('focusout', onFocusOut);
     window.removeEventListener('keydown', onComposerEvent, true);
@@ -269,7 +269,7 @@ export function scheduleAiMarkdownWarmup(options?: {
     arm();
   };
 
-  if (typeof window !== 'undefined') {
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     window.addEventListener('focusin', onFocusIn);
     window.addEventListener('focusout', onFocusOut);
     window.addEventListener('keydown', onComposerEvent, true);

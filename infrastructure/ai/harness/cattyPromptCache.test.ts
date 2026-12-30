@@ -360,7 +360,7 @@ test('Catty refreshes context estimates when the model, window or provider confi
   }
 });
 
-test('Catty recalculates the estimate when a plugin schema changes but tool names and system prompt stay the same', async t => {
+test('Catty recalculates the estimate when a plugin schema changes but tool names and system prompt stay the same', { skip: 'Plugin AI tools are not ported in this fork' }, async t => {
   const f = fixture(t, [
     { text: 'OK', openAIInputTokens: 10_000 },
     { text: 'OK', openAIInputTokens: 8_000 },

@@ -899,7 +899,7 @@ test("probeProviderConnection catches HTTP 200 HTML pages and embedded JSON erro
   assert.equal(jsonErrRun.classification.error, "No available channel for model bad-model");
 });
 
-test("probeProviderConnection routes fixed-protocol OpenCode Go Step 2 probes with session header", async () => {
+test("probeProviderConnection routes fixed-protocol OpenCode Go Step 2 probes with session header", { skip: "OpenCode Go preset (#4253) is not ported in this fork" }, async () => {
   const calls: Array<{ url: string; method?: string; headers?: Record<string, string> }> = [];
   const run = await probeProviderConnection({
     bridge: {
