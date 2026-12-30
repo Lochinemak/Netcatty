@@ -79,6 +79,20 @@ export interface ProviderConfig {
   advancedParams?: ProviderAdvancedParams;
 }
 
+export type FixedModelProtocol = 'chat' | 'responses' | 'messages' | 'google';
+
+export function resolveProviderModelProtocol(
+  providerId: AIProviderId,
+  modelId: string | undefined,
+): FixedModelProtocol | undefined {
+  const preset = PROVIDER_PRESETS[providerId] as (typeof PROVIDER_PRESETS)[AIProviderId] & {
+    fixedProtocol?: boolean;
+    modelProtocols?: Record<string, FixedModelProtocol>;
+  };
+  if (!preset?.fixedProtocol) return undefined;
+  return (modelId && preset.modelProtocols?.[modelId]) || 'chat';
+}
+
 /** Pick the protocol family for a provider config, falling back from providerId when style is unset. */
 export function resolveProviderStyle(config: Pick<ProviderConfig, 'providerId' | 'style'>): ProviderStyle {
   if (config.style) return config.style;
