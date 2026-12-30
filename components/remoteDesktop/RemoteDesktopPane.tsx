@@ -369,6 +369,45 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = ({
     queueInput({ type: 'pointer', ...position, buttons });
   }, [pointerPosition, queueInput]);
 
+  // Reconcile held modifiers against the DOM pointer event before a mouse
+  // press so Shift+click selection and Ctrl+click work even when the modifier
+  // was pressed before focusing the canvas, and stale modifiers are cleared.
+  const reconcileModifiersForPointerDown = useCallback((event: React.PointerEvent<HTMLCanvasElement>) => {
+    const modifiers: Array<{
+      held: boolean;
+      key: string;
+      leftCode: string;
+      rightCode: string;
+    }> = [
+      { held: event.shiftKey, key: 'Shift', leftCode: 'ShiftLeft', rightCode: 'ShiftRight' },
+      { held: event.ctrlKey, key: 'Control', leftCode: 'ControlLeft', rightCode: 'ControlRight' },
+      { held: event.altKey, key: 'Alt', leftCode: 'AltLeft', rightCode: 'AltRight' },
+      { held: event.metaKey, key: 'Meta', leftCode: 'MetaLeft', rightCode: 'MetaRight' },
+    ];
+    const pressed = pressedKeysRef.current;
+    for (const mod of modifiers) {
+      const hasLeft = pressed.has(mod.leftCode);
+      const hasRight = pressed.has(mod.rightCode);
+      const hasKey = pressed.has(mod.key);
+      const tracked = hasLeft || hasRight || hasKey;
+      if (mod.held && !tracked) {
+        const input = resolveRemoteKeyEvent({ key: mod.key, code: mod.leftCode }, true);
+        if (input) {
+          pressed.set(mod.leftCode, { key: mod.key, code: mod.leftCode });
+          queueInput(input);
+        }
+      } else if (!mod.held && tracked) {
+        for (const id of [mod.leftCode, mod.rightCode, mod.key]) {
+          const heldEntry = pressed.get(id);
+          if (!heldEntry) continue;
+          pressed.delete(id);
+          const input = resolveRemoteKeyEvent(heldEntry, false);
+          if (input) queueInput(input);
+        }
+      }
+    }
+  }, [queueInput]);
+
   const handlePointerDown = useCallback((event: React.PointerEvent<HTMLCanvasElement>) => {
     event.currentTarget.focus({ preventScroll: true });
     // Keep receiving moves and the release when a drag leaves the canvas.
@@ -377,8 +416,9 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = ({
     } catch {
       // Capture is best effort (synthetic pointers cannot be captured).
     }
+    reconcileModifiersForPointerDown(event);
     handlePointer(event);
-  }, [handlePointer]);
+  }, [handlePointer, reconcileModifiersForPointerDown]);
 
   // `wheel` must be a non-passive native listener to stop the page scrolling.
   useEffect(() => {
@@ -423,6 +463,11 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = ({
       queueInput({ type: 'pointer', ...lastPointerRef.current });
     }
   }, [queueInput]);
+
+  useEffect(() => {
+    window.addEventListener('blur', releaseHeldInput);
+    return () => window.removeEventListener('blur', releaseHeldInput);
+  }, [releaseHeldInput]);
 
   const handleReconnect = useCallback(() => setAttempt((value) => value + 1), []);
   const handleToggleStats = useCallback(() => {
@@ -517,6 +562,7 @@ export const RemoteDesktopPane: React.FC<RemoteDesktopPaneProps> = ({
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointer}
           onPointerUp={handlePointer}
+          onPointerCancel={releaseHeldInput}
           onKeyDown={(event) => handleKey(event, true)}
           onKeyUp={(event) => handleKey(event, false)}
           onBlur={releaseHeldInput}

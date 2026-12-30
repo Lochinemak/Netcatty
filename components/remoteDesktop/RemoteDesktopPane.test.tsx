@@ -601,3 +601,52 @@ test('an RDP pane shows decode time instead of the VNC-only request stats', asyn
   assert.doesNotMatch(text, /remoteDesktop\.stats\.requests/);
   assert.doesNotMatch(text, /remoteDesktop\.stats\.buffer/);
 });
+
+test('reconciles held modifiers before pointer down and releases held input on window blur or pointercancel', async (t) => {
+  const env = mountEnvironment(t);
+  await act(async () => {
+    env.root.render(
+      <RemoteDesktopPane
+        host={rdpHost}
+        protocol="rdp"
+        sessionId="session-modifiers"
+        keys={[]}
+        identities={[]}
+        isVisible
+        isFocused
+        inWorkspace={false}
+      />,
+    );
+  });
+  await act(async () => env.backend.starts[0].emit({ type: 'connected', width: 1000, height: 500 }));
+  const canvas = env.canvas();
+  canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 500 } as DOMRect);
+
+  // Shift+click when Shift was held prior to canvas focus synthesizes Shift down before the click.
+  await act(async () => {
+    canvas.dispatchEvent(new env.dom.window.MouseEvent('pointerdown', {
+      bubbles: true,
+      clientX: 100,
+      clientY: 200,
+      buttons: 1,
+      shiftKey: true,
+    }));
+  });
+  await env.runFrames();
+  const downEvents = env.backend.inputs.flatMap((batch) => batch.events);
+  assert.equal(downEvents.length, 2);
+  assert.deepEqual(downEvents[0], { type: 'key', down: true, keysym: 0xffe1, scancode: 0x2a });
+  assert.deepEqual(downEvents[1], { type: 'pointer', x: 100, y: 200, buttons: 1 });
+
+  // Window blur releases both the synthesized Shift and the held left mouse button.
+  env.backend.inputs.length = 0;
+  await act(async () => {
+    env.dom.window.dispatchEvent(new env.dom.window.Event('blur'));
+  });
+  await env.runFrames();
+  const blurEvents = env.backend.inputs.flatMap((batch) => batch.events);
+  assert.deepEqual(blurEvents, [
+    { type: 'key', down: false, keysym: 0xffe1, scancode: 0x2a },
+    { type: 'pointer', x: 100, y: 200, buttons: 0 },
+  ]);
+});
